@@ -1,0 +1,14 @@
+.vs/
+x64/
+Win32/
+Debug/
+Release/
+*.vcxproj.user
+*.aps
+*.exe
+*.obj
+*.pdb
+__pycache__/
+data/uniform_*.txt
+data/clustered_*.txt
+data/shuffled_*.txt

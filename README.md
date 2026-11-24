@@ -1,0 +1,41 @@
+# Noxans | OpenMP PageRank
+
+CS-3006, Section B, Paper 5: The GAP Benchmark Suite.
+
+## Build and demo
+
+Use Windows x64 and Visual Studio with the Desktop development with C++ workload, MSVC v145 and a Windows SDK. Open `PDC_Project/PDC_Project.vcxproj`, select **Release | x64**, and build. From a Visual Studio Developer PowerShell at this folder, the equivalent steps are:
+
+```powershell
+msbuild PDC_Project/PDC_Project.vcxproj /p:Configuration=Release /p:Platform=x64
+$app = 'PDC_Project/x64/Release/PDC_Project.exe'
+& $app
+& $app data/dangling.txt
+& $app --bench data/isolated.txt 4
+```
+
+The built-in directed cycle gives three equal scores of 1/3. The two-vertex dangling case gives scores of about 0.350877 and 0.649123. The last command checks the sequential and four parallel schedules and emits 80 measured rows. A failed input, convergence or correctness check exits nonzero.
+
+The graph format starts with `vertex_count edge_count`, then has one directed `source destination` pair per input edge. Vertex IDs are zero-based. The loader removes duplicate edges and keeps self-loops and isolated vertices. PageRank uses damping 0.85, recycles dangling rank uniformly, and stops when the L1 update is below 1e-10 or fails at 1,000 iterations.
+
+## Reproduce the experiments
+
+The timings came from the Windows test machine described in the report. Use the same Release build for all modes. From the repository root:
+
+```powershell
+python scripts/generate.py
+& scripts/benchmark.ps1 -Executable $app -ThreadCounts 1,2,4,8
+python scripts/summarize.py
+```
+
+The generator uses only Python's standard library and creates six graphs. Scale thread counts to the physical core count on your machine. The summary script expects the full 1, 2, 4, 8-thread matrix for reproducing the reported results. The checked-in CSVs contain that matrix and one separate 8-thread diagnostic. Keep the checked-in results before running a fresh benchmark if you want to compare machines.
+
+`--bench` loads the graph once, runs one warm-up and 16 measured trials for each mode, rotates the order and verifies each returned result outside the timed interval. `total_ms` includes solver allocation and partition setup. `iteration_ms` isolates the iteration region. `--diagnose <graph> <threads>` counts processed incoming edges and times each thread's update work separately from the benchmark. It excludes explicit barrier waiting but can include dynamic scheduling and operating system preemption.
+
+## Attribution
+
+The GAP Benchmark Suite (Beamer, Asanović and Patterson, 2017) and its legacy `pr_spmv.cc` informed the synchronous pull baseline and dynamic chunk size. The implementation here is written separately. The independent push verifier applies our normalized dangling rule. VEBO is related work on balancing vertices and edges. OpenAI Codex assisted with proposal drafting, implementation, validation and preparing the report and slides.
+
+- [GAP paper](https://arxiv.org/abs/1508.03619)
+- [GAP repository](https://github.com/sbeamer/gapbs)
+- [VEBO](https://arxiv.org/abs/1806.06576)

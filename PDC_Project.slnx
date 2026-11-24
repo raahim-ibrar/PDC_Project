@@ -1,0 +1,7 @@
+<Solution>
+  <Configurations>
+    <Platform Name="x64" />
+    <Platform Name="x86" />
+  </Configurations>
+  <Project Path="PDC_Project/PDC_Project.vcxproj" Id="513d2eb3-173b-43a5-acbc-5f7edb62abed" />
+</Solution>
