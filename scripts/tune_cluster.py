@@ -32,6 +32,18 @@ FOLLOW_UP_NEW = {
     "cc": ("serial-csr", "omp-csr-jump", "mpi-csr-jump"),
     "tc": ("serial-csr", "serial-degree", "mpi-degree-hybrid"),
 }
+EXTENDED_GRAPHS = ("gnutella31", "grid_256", "kron_65536", "urand_65536")
+EXTENDED = {
+    "pr": (("serial", 1), ("omp", 2), ("omp", 4), ("omp", 8), ("omp-dynamic256", 4),
+           ("mpi", 4), ("mpi-fused", 1), ("mpi-fused", 2), ("mpi-fused", 4),
+           ("mpi-fused-hybrid", 2)),
+    "cc": (("serial", 1), ("serial-csr", 1), ("omp-csr", 2), ("omp-csr", 4),
+           ("omp-csr", 8), ("omp-csr-jump", 4), ("mpi-csr", 1), ("mpi-csr", 2),
+           ("mpi-csr", 4), ("mpi-csr-jump", 4)),
+    "tc": (("serial-csr", 1), ("serial-degree", 1), ("omp-csr", 2), ("omp-csr", 4),
+           ("omp-csr", 8), ("omp-degree", 4), ("mpi-csr", 1), ("mpi-csr", 2),
+           ("mpi-csr", 4), ("mpi-degree", 4), ("mpi-degree-hybrid", 2)),
+}
 FIXTURES = {
     "pr": (("cycle", 0), ("dangling", 0), ("isolated", 0)),
     "cc": (("cycle", 1), ("triangles", 3), ("triangle_skew", 2)),
@@ -51,54 +63,62 @@ def verify(backends_by_kernel):
 
 
 def write_csv(path, rows):
-    with path.open("w", encoding="ascii", newline="") as output:
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="ascii", newline="") as output:
         writer = csv.DictWriter(output, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
+    temporary.replace(path)
 
 
-def benchmark(graphs, requested, directory, trials, follow_up):
+def benchmark(graphs, requested, directory, trials, follow_up, extended=False):
     directory.mkdir(parents=True, exist_ok=True)
     raw = []
     summaries = []
     for graph in graphs:
-        modes = FOLLOW_UP if follow_up else BACKENDS
+        modes = EXTENDED if extended else (FOLLOW_UP if follow_up else BACKENDS)
         if graph == "path_2048":
             modes = {"cc": modes["cc"]}
         for kernel, backends in modes.items():
-            order = list(backends)
-            Random(f"{graph}/{kernel}/{requested}").shuffle(order)
-            values = {backend: [] for backend in backends}
-            iterations = {}
-            def workers_for(backend):
+            def configuration(backend):
                 if backend.startswith("serial"):
-                    return 1
-                return 4 if follow_up and backend.startswith("omp") else requested
+                    return backend, 1
+                return backend, 4 if follow_up and backend.startswith("omp") else requested
 
+            configs = list(backends) if extended else list(map(configuration, backends))
+            order = configs.copy()
+            Random(f"{graph}/{kernel}/{requested}").shuffle(order)
+            values = {config: [] for config in configs}
+            iterations = {}
             for block, batch in enumerate((order, order[::-1]), start=1):
-                for backend in batch:
-                    rows = cluster.run(kernel, graph, backend, workers_for(backend), trials)
+                for backend, workers in batch:
+                    rows = cluster.run(kernel, graph, backend, workers, trials)
+                    if extended and kernel == "tc" and graph in ("gnutella31", "grid_256"):
+                        expected = 2024 if graph == "gnutella31" else 0
+                        if any(int(row["result_count"]) != expected for row in rows):
+                            raise ValueError(f"Wrong triangle count on {graph}: expected {expected}")
                     raw.extend({"block": block, **row} for row in rows)
-                    values[backend].extend(float(row["total_ms"]) for row in rows)
-                    iterations[backend] = rows[0]["iterations"]
-            serial = median(values["serial"])
-            for backend in backends:
-                samples = values[backend]
+                    values[backend, workers].extend(float(row["total_ms"]) for row in rows)
+                    iterations[backend, workers] = rows[0]["iterations"]
+            baseline = "serial-csr" if extended and kernel != "pr" else "serial"
+            serial = median(values[baseline, 1])
+            for backend, workers in configs:
+                samples = values[backend, workers]
                 q1, _, q3 = quantiles(samples, method="inclusive")
                 center = median(samples)
                 summaries.append({
                     "graph": graph, "kernel": kernel, "backend": backend,
-                    "workers": workers_for(backend),
+                    "workers": workers,
                     "threads_per_rank": 2 if backend.endswith("-hybrid") else 1,
-                    "iterations": iterations[backend],
+                    "iterations": iterations[backend, workers],
                     "median_ms": f"{center:.6f}", "iqr_ms": f"{q3-q1:.6f}",
                     "first_block_ms": f"{median(samples[:trials]):.6f}",
                     "second_block_ms": f"{median(samples[trials:]):.6f}",
                     "speedup": f"{serial/center:.6f}",
                 })
-            print(f"Completed {graph} {kernel}, {requested} workers", flush=True)
-    write_csv(directory / "trials.csv", raw)
-    write_csv(directory / "summary.csv", summaries)
+            print(f"Completed {graph} {kernel}, {len(configs)} configurations", flush=True)
+        write_csv(directory / "trials.csv", raw)
+        write_csv(directory / "summary.csv", summaries)
 
 
 def main():
@@ -107,17 +127,21 @@ def main():
     parser.add_argument("--results", type=Path, default=Path("results/syllabus"))
     parser.add_argument("--workers", type=int, choices=(2, 4), default=4)
     parser.add_argument("--trials", type=int, default=8)
-    parser.add_argument("--graphs", nargs="+",
-                        default=("kron_4096", "urand_4096", "kron_16384", "urand_16384"))
+    parser.add_argument("--graphs", nargs="+")
     parser.add_argument("--verify", action="store_true")
     parser.add_argument("--follow-up", action="store_true")
+    parser.add_argument("--extended", action="store_true")
     args = parser.parse_args()
     if args.trials < 2:
         parser.error("--trials must be at least 2 per block")
+    if args.extended and args.follow_up:
+        parser.error("Select either --extended or --follow-up.")
+    graphs = args.graphs or (EXTENDED_GRAPHS if args.extended else
+                             ("kron_4096", "urand_4096", "kron_16384", "urand_16384"))
     cluster.APP = args.app
     if args.verify:
         verify(FOLLOW_UP_NEW if args.follow_up else NEW)
-    benchmark(args.graphs, args.workers, args.results, args.trials, args.follow_up)
+    benchmark(graphs, args.workers, args.results, args.trials, args.follow_up, args.extended)
 
 
 if __name__ == "__main__":

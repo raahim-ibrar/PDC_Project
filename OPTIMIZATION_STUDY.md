@@ -62,12 +62,37 @@ The complete study covered 198 configurations and 3,168 measured trials. Each re
 
 Raw data and summaries are available for [four workers](results/syllabus/four/summary.csv), [two workers](results/syllabus/two/summary.csv) and the [follow-up](results/syllabus/follow_up/summary.csv).
 
+## Expanded workloads
+
+| Workload | Vertices | Input arcs | What it adds |
+|---|---:|---:|---|
+| Kron | 65,536 | 1,819,502 | A larger skewed synthetic graph from the GAP Kron family |
+| Urand | 65,536 | 2,096,588 | A larger uniform-random graph at the same vertex count |
+| 256 × 256 grid | 65,536 | 261,120 | A sparse, long-diameter graph with a known triangle count of zero |
+| Gnutella31 | 62,586 | 147,892 | A real directed peer-to-peer graph |
+
+The Gnutella snapshot comes from SNAP, whose published triangle count provides an independent check. The generator preserves edge directions and preserves every endpoint by remapping IDs to consecutive integers. The input manifest records graph sizes and SHA-256 checksums. [Stanford SNAP, Gnutella31](https://snap.stanford.edu/data/p2p-Gnutella31.html)
+
+The extended matrix adds OpenMP scaling through eight threads and MPI scaling through four ranks. It uses the same two blocks of eight measured trials for every configuration. The PageRank speedup column uses the existing serial solver. Connected Components and Triangle Counting use the faster serial CSR preparation as their reference. Degree-ordered Triangle Counting also includes its own matching serial baseline.
+
+The Gnutella runs returned SNAP's 2,024 triangles across the entire Triangle Counting matrix. Eight OpenMP threads lowered all three medians relative to four on this input. The four-rank fused-reduction PageRank result was 12.54 ms versus 11.34 ms with separate reductions.
+
+On the 65,536-vertex grid, pointer jumping cut Connected Components from 511 rounds to 10. Holding CSR preparation and worker count fixed, the median went from 49.60 ms to 2.15 ms with four OpenMP threads and from 239.66 ms to 8.72 ms with four MPI ranks. The grid yielded zero triangles and one weak component.
+
+On the 65,536-vertex Kron graph, four-thread Triangle Counting fell from 239.00 ms with ID order to 132.94 ms with degree order. Four ranks showed the same ordering benefit, falling from 595.37 ms to 409.24 ms. Four threads with degree order also beat eight threads with ID order (145.00 ms). This comparison holds the CSR preparation method fixed and includes the cost of reordering.
+
+On 65,536-vertex Urand, four-thread Triangle Counting instead favored ID order, at 49.09 ms versus 61.31 ms for degree order. Eight threads reduced the ID-ordered median further to 34.08 ms. PageRank's four-rank fused reduction was close to its unfused baseline on Urand (24.27 versus 24.31 ms) and had a smaller median advantage on large Kron than in the original sweep (48.52 versus 50.93 ms). Treat the fused reduction as a workload-dependent improvement.
+
+The expansion adds 124 configurations and 1,984 verified trials. Across both studies, the total is 322 configurations and 5,152 measured trials. [Input manifest](results/syllabus/extended/inputs.csv) · [Expanded summaries](results/syllabus/extended/summary.csv) · [Raw trials](results/syllabus/extended/trials.csv)
+
 ### Reproduce on the existing D: cluster
 
-From the dedicated WSL distro, place the four C++ source files under `/mnt/d/Noxans-MPI/syllabus/PDC_Project` and `benchmark_cluster.py`, `tune_cluster.py` and `run_tuning.sh` under `/mnt/d/Noxans-MPI/syllabus/scripts`. Run the following from `/mnt/d/Noxans-MPI`.
+From the dedicated WSL distro, place the four C++ source files under `/mnt/d/Noxans-MPI/syllabus/PDC_Project` and `benchmark_cluster.py`, `tune_cluster.py`, `run_tuning.sh`, `generate_extended.py` and `generate_gap.py` under `/mnt/d/Noxans-MPI/syllabus/scripts`. Run the following from `/mnt/d/Noxans-MPI`.
 
 ```sh
 sh syllabus/scripts/run_tuning.sh
 sh syllabus/scripts/run_tuning.sh --verify --follow-up --workers 2 \
   --graphs kron_16384 urand_16384 path_2048 --results results/syllabus/follow_up
+python3 syllabus/scripts/generate_extended.py
+sh syllabus/scripts/run_tuning.sh --extended --results results/syllabus/extended
 ```

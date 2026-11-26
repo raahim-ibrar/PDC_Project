@@ -14,4 +14,7 @@ data/clustered_*.txt
 data/shuffled_*.txt
 data/kron_*.txt
 data/urand_*.txt
+data/gnutella31.txt
+data/grid_256.txt
+data/extended_inputs.csv
 build/
