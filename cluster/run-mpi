@@ -1,0 +1,17 @@
+#!/bin/sh
+set -eu
+
+case "${1:-}" in
+    1) hosts=node1 ;;
+    2) hosts=node1,node2 ;;
+    4) hosts=node1,node2,node3,node4 ;;
+    *) echo 'Usage: run-mpi {1|2|4} [program [args...]]' >&2; exit 2 ;;
+esac
+ranks=$1
+shift
+if [ "$#" -eq 0 ]; then
+    set -- /opt/noxans/smoke
+fi
+
+exec mpirun -np "$ranks" --host "$hosts" --map-by ppr:1:node \
+    --bind-to none --mca btl self,tcp "$@"

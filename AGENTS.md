@@ -1,6 +1,10 @@
-# Noxans OpenMP PageRank
+# Noxans GAP kernels
 
-This is a CS-3006 final project based on the GAP Benchmark Suite, Paper 5. It compares destination scheduling for synchronous, normalized PageRank on one Windows machine. Keep changes small and tied to correctness, reproducibility, or the scheduling experiment.
+This CS-3006 project implements synchronous PageRank, Weakly Connected Components and Triangle Counting in serial, OpenMP and MPI. The original Windows project builds PageRank. Linux CMake builds the original CLI and the three-kernel `graphbench` executable.
+
+- Follow the [cluster guide](cluster/README.md) for Docker setup and commands. On the project PC, use the dedicated `Noxans-MPI` distro at `D:\Noxans-MPI`. The regular Docker Desktop engine is used by other projects.
+- Keep adjacency rows distributed across MPI ranks. PageRank exchanges contributions, components exchange labels, and triangle counting exchanges requested forward rows. Preserve the full-label CC baseline and the merge-only TC baselines alongside the optimized variants. Include graph conversion, distribution and solver work in the trial timer. Verify results outside it.
+- Run `python3 scripts/benchmark_cluster.py --verify-only` after changing any kernel or the Docker setup. Run the full matrix before updating result claims.
 
 ## Build and run
 
@@ -11,7 +15,7 @@ This is a CS-3006 final project based on the GAP Benchmark Suite, Paper 5. It co
 
 ## Preserve these experiment controls
 
-- The implementation is in `PDC_Project/main.cpp`. Graphs use zero-based directed edges and CSR for incoming neighbors. The loader removes duplicate edges and preserves isolated vertices and self-loops.
+- The original CLI is in `PDC_Project/main.cpp` and the shared PageRank solver is in `PDC_Project/pagerank.hpp`. Graphs use zero-based directed edges and CSR for incoming neighbors. The loader removes duplicate edges and preserves isolated vertices and self-loops.
 - Keep the sequential solver and the OpenMP variants on the same update rule, with damping 0.85, uniform redistribution of dangling mass, an L1 stopping threshold of 1e-10, and a 1,000-iteration cap. Complete updates before swapping buffers. Verify ranks with the independent serial push pass.
 - Compare static, dynamic chunks of 16,384, dynamic chunks of 256, and balanced contiguous ranges. Build the balanced ranges once per solve from cumulative work `v + CSR_offset[v]` using the actual team size. Keep the fine dynamic baseline and avoid claiming that balanced ranges are universally faster.
 - With Python and PowerShell, run `python scripts/generate.py`, then `& scripts/benchmark.ps1 -Executable PDC_Project/x64/Release/PDC_Project.exe -ThreadCounts 1,2,4,8` on a machine with at least eight physical cores. Use fewer threads on smaller machines. `python scripts/summarize.py` summarizes the full four-count matrix.

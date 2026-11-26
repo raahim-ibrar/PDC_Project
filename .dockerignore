@@ -1,0 +1,10 @@
+**
+!CMakeLists.txt
+!PDC_Project/
+!PDC_Project/*.cpp
+!PDC_Project/*.hpp
+!cluster/
+!cluster/Dockerfile
+!cluster/cluster-node.sh
+!cluster/run-mpi
+!cluster/smoke.cpp

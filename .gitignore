@@ -12,3 +12,6 @@ __pycache__/
 data/uniform_*.txt
 data/clustered_*.txt
 data/shuffled_*.txt
+data/kron_*.txt
+data/urand_*.txt
+build/

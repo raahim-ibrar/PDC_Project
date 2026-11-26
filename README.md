@@ -1,8 +1,16 @@
-# Noxans | OpenMP PageRank
+# Noxans | Three GAP graph kernels
 
 CS-3006, Section B, Paper 5: The GAP Benchmark Suite.
 
-## Build and demo
+Raahim Ibrar (23i-0612), Talal Shahid (23i-0594), Ibrahim Babar (23i-0040).
+
+The Linux project runs synchronous pull PageRank, Weakly Connected Components and Triangle Counting with serial, OpenMP and MPI backends. The [cluster guide](cluster/README.md) provides the Docker demo, validation and benchmark commands. The [final report](REPORT.md) explains the measurements and their limits.
+
+- **PageRank** compares four OpenMP schedules and two MPI partitioners. Work-balanced ranges use cumulative CSR work `v + offset[v]`.
+- **Connected Components** propagates the minimum vertex ID along undirected edges. Compare full-vector MPI exchange with subscription-based exchange of changed boundary labels. Union-find independently checks the resulting labels.
+- **Triangle Counting** intersects sorted forward-neighbor lists. Compare ordinary merging with a variant that uses binary search for highly unequal list lengths. Both MPI modes request remote rows in batches and reduce local 64-bit counts.
+
+## Windows PageRank build and demo
 
 Use Windows x64 and Visual Studio with the Desktop development with C++ workload, MSVC v145 and a Windows SDK. Open `PDC_Project/PDC_Project.vcxproj`, select **Release | x64**, and build. From a Visual Studio Developer PowerShell at this folder, the equivalent steps are:
 
@@ -18,9 +26,9 @@ The built-in directed cycle gives three equal scores of 1/3. The two-vertex dang
 
 The graph format starts with `vertex_count edge_count`, then has one directed `source destination` pair per input edge. Vertex IDs are zero-based. The loader removes duplicate edges and keeps self-loops and isolated vertices. PageRank uses damping 0.85, recycles dangling rank uniformly, and stops when the L1 update is below 1e-10 or fails at 1,000 iterations.
 
-## Reproduce the experiments
+## Reproduce the original Windows PageRank experiment
 
-The timings came from the Windows test machine described in the report. Use the same Release build for all modes. From the repository root:
+The archived Windows timings were collected separately from the Linux cluster experiment. Use the same Release build for all modes. From the repository root:
 
 ```powershell
 python scripts/generate.py
@@ -39,3 +47,5 @@ The GAP Benchmark Suite (Beamer, Asanović and Patterson, 2017) and its legacy `
 - [GAP paper](https://arxiv.org/abs/1508.03619)
 - [GAP repository](https://github.com/sbeamer/gapbs)
 - [VEBO](https://arxiv.org/abs/1806.06576)
+
+The Linux experiment uses generated, scaled-down versions of GAP's Kron and Urand graph families. Connected Components uses synchronous label propagation and Triangle Counting uses ordered adjacency intersections. Both follow GAP's graph and output definitions.

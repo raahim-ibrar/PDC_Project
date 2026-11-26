@@ -1,0 +1,52 @@
+name: noxans-mpi
+
+x-node: &node
+  image: noxans-mpi:local
+  init: true
+  networks: [cluster]
+  healthcheck:
+    test: ["CMD-SHELL", "test -s /run/sshd.pid && kill -0 $$(cat /run/sshd.pid)"]
+    interval: 2s
+    timeout: 2s
+    retries: 30
+
+services:
+  node1:
+    <<: *node
+    build:
+      context: ..
+      dockerfile: cluster/Dockerfile
+    hostname: node1
+    environment:
+      MPI_KEY_OWNER: "1"
+    volumes:
+      - mpi-keys:/run/mpi-keys
+      - ../data:/data:ro
+  node2:
+    <<: *node
+    hostname: node2
+    depends_on:
+      node1:
+        condition: service_healthy
+    volumes: [mpi-keys:/run/mpi-keys:ro]
+  node3:
+    <<: *node
+    hostname: node3
+    depends_on:
+      node1:
+        condition: service_healthy
+    volumes: [mpi-keys:/run/mpi-keys:ro]
+  node4:
+    <<: *node
+    hostname: node4
+    depends_on:
+      node1:
+        condition: service_healthy
+    volumes: [mpi-keys:/run/mpi-keys:ro]
+
+networks:
+  cluster:
+    internal: true
+
+volumes:
+  mpi-keys:

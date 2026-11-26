@@ -1,0 +1,2 @@
+cluster/*.sh text eol=lf
+cluster/run-mpi text eol=lf
