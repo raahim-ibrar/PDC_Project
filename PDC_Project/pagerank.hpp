@@ -95,6 +95,18 @@ inline double pull_rank(const Graph& graph, const std::vector<double>& contribut
     return base + damping * incoming;
 }
 
+inline double pull_rank_simd(const Graph& graph, const std::vector<double>& contribution, int v,
+                             double base) {
+    double incoming = 0.0;
+#if defined(_OPENMP) && _OPENMP >= 201307
+    #pragma omp simd reduction(+:incoming)
+#endif
+    for (auto edge = graph.offset[v]; edge < graph.offset[v + 1]; ++edge) {
+        incoming += contribution[graph.source[edge]];
+    }
+    return base + damping * incoming;
+}
+
 inline Result sequential_pagerank(const Graph& graph) {
     const int n = static_cast<int>(graph.out_degree.size());
     const double count = static_cast<double>(n);
@@ -128,7 +140,7 @@ inline Result sequential_pagerank(const Graph& graph) {
     throw std::runtime_error("PageRank did not converge within 1000 iterations.");
 }
 
-enum class Schedule { serial, fixed, coarse, fine, balanced };
+enum class Schedule { serial, fixed, coarse, fine, balanced, guided, medium, fine_simd };
 constexpr std::array schedules{Schedule::serial, Schedule::fixed, Schedule::coarse,
                                Schedule::fine, Schedule::balanced};
 constexpr std::array names{"serial", "static", "dynamic16384", "dynamic256", "balanced"};
@@ -213,7 +225,23 @@ inline Result parallel_pagerank(const Graph& graph, Schedule schedule, int reque
                 }
                 return std::abs(next[v] - ranks[v]);
             };
-            if (schedule == Schedule::fixed) {
+            if (schedule == Schedule::fine_simd) {
+                #pragma omp for schedule(dynamic, 256) reduction(+:change) nowait
+                for (int v = 0; v < n; ++v) {
+                    next[v] = pull_rank_simd(graph, contribution, v, base);
+                    change += std::abs(next[v] - ranks[v]);
+                }
+            } else if (schedule == Schedule::guided) {
+                #pragma omp for schedule(guided, 64) reduction(+:change) nowait
+                for (int v = 0; v < n; ++v) {
+                    change += update(v);
+                }
+            } else if (schedule == Schedule::medium) {
+                #pragma omp for schedule(dynamic, 1024) reduction(+:change) nowait
+                for (int v = 0; v < n; ++v) {
+                    change += update(v);
+                }
+            } else if (schedule == Schedule::fixed) {
                 #pragma omp for schedule(static) reduction(+:change) nowait
                 for (int v = 0; v < n; ++v) {
                     change += update(v);

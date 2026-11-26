@@ -1,2 +1,3 @@
 cluster/*.sh text eol=lf
 cluster/run-mpi text eol=lf
+scripts/run_tuning.sh text eol=lf

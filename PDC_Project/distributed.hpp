@@ -81,30 +81,68 @@ inline Distribution distribute(const Graph& graph, int rank, int ranks, bool bal
     return dist;
 }
 
-inline Result mpi_pagerank(const Distribution& dist) {
+template <bool Fused = false, bool Hybrid = false>
+Result mpi_pagerank(const Distribution& dist) {
     const int n = dist.vertices();
     std::vector<double> scores(dist.size(), 1.0 / n);
     std::vector<double> local_share(dist.size()), contribution(n);
+    double dangling = 0.0;
+    if constexpr (Fused) {
+        const auto local_sinks = std::count(dist.local.out_degree.begin(), dist.local.out_degree.end(), 0);
+        dangling = static_cast<double>(local_sinks) / n;
+        MPI_Allreduce(MPI_IN_PLACE, &dangling, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+    }
     for (int iteration = 1; iteration <= iteration_limit; ++iteration) {
-        double dangling = 0.0;
+        if constexpr (!Fused) {
+            dangling = 0.0;
+        }
         for (int i = 0; i < dist.size(); ++i) {
             const auto degree = dist.local.out_degree[i];
             local_share[i] = degree ? scores[i] / static_cast<double>(degree) : 0.0;
-            if (degree == 0) {
-                dangling += scores[i];
+            if constexpr (!Fused) {
+                if (degree == 0) {
+                    dangling += scores[i];
+                }
             }
         }
-        MPI_Allreduce(MPI_IN_PLACE, &dangling, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        if constexpr (!Fused) {
+            MPI_Allreduce(MPI_IN_PLACE, &dangling, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        }
         MPI_Allgatherv(local_share.data(), dist.size(), MPI_DOUBLE, contribution.data(),
                        dist.counts.data(), dist.bounds.data(), MPI_DOUBLE, MPI_COMM_WORLD);
         const double base = (1.0 - damping + damping * dangling) / n;
-        double change = 0.0;
-        for (int i = 0; i < dist.size(); ++i) {
+        const auto update = [&](int i) {
             const double updated = pull_rank(dist.local, contribution, i, base);
-            change += std::abs(updated - scores[i]);
+            const double delta = std::abs(updated - scores[i]);
             scores[i] = updated;
+            return delta;
+        };
+        double error = 0.0;
+        double next_dangling = 0.0;
+        if constexpr (Hybrid) {
+            #pragma omp parallel for num_threads(2) schedule(static) reduction(+:error,next_dangling)
+            for (int i = 0; i < dist.size(); ++i) {
+                error += update(i);
+                if (dist.local.out_degree[i] == 0) {
+                    next_dangling += scores[i];
+                }
+            }
+        } else {
+            for (int i = 0; i < dist.size(); ++i) {
+                error += update(i);
+                if constexpr (Fused) {
+                    if (dist.local.out_degree[i] == 0) {
+                        next_dangling += scores[i];
+                    }
+                }
+            }
         }
-        MPI_Allreduce(MPI_IN_PLACE, &change, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        std::array<double, 2> sums{error, next_dangling};
+        MPI_Allreduce(MPI_IN_PLACE, sums.data(), Fused ? 2 : 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        const double change = sums[0];
+        if constexpr (Fused) {
+            dangling = sums[1];
+        }
         if (change < tolerance) {
             Result result{};
             result.iterations = iteration;
@@ -120,14 +158,15 @@ inline Result mpi_pagerank(const Distribution& dist) {
     throw std::runtime_error("MPI PageRank did not converge.");
 }
 
-inline Components mpi_components(const Distribution& dist) {
+template <bool Jump = false>
+Components mpi_components(const Distribution& dist) {
     std::vector<int> labels(dist.vertices()), next(dist.size());
     std::iota(labels.begin(), labels.end(), 0);
     for (int iteration = 1;; ++iteration) {
         int changed = 0;
         for (int i = 0; i < dist.size(); ++i) {
             const int v = dist.begin() + i;
-            next[i] = next_label(v, neighbors(dist.local, i), labels);
+            next[i] = next_label<Jump>(v, neighbors(dist.local, i), labels);
             changed |= next[i] != labels[v];
         }
         MPI_Allreduce(MPI_IN_PLACE, &changed, 1, MPI_INT, MPI_BOR, MPI_COMM_WORLD);
@@ -229,7 +268,8 @@ inline Components mpi_components_sparse(const Distribution& dist) {
     }
 }
 
-inline std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
+template <bool Hybrid = false>
+std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
     const int ranks = mpi_count(dist.counts.size());
     std::vector<std::vector<int>> requests(ranks), replies(ranks);
     for (int i = 0; i < dist.size(); ++i) {
@@ -263,15 +303,23 @@ inline std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive)
             message = message.subspan(length + 1);
         }
     }
+    const auto& remote = remote_rows;
     const auto row = [&](int vertex) {
         if (vertex >= dist.begin() && vertex < dist.begin() + dist.size()) {
             return neighbors(dist.local, vertex - dist.begin());
         }
-        return remote_rows.at(vertex);
+        return remote.at(vertex);
     };
     std::uint64_t local_count = 0;
-    for (int i = 0; i < dist.size(); ++i) {
-        local_count += count_row_triangles(neighbors(dist.local, i), row, adaptive);
+    if constexpr (Hybrid) {
+        #pragma omp parallel for num_threads(2) schedule(dynamic, 64) reduction(+:local_count)
+        for (int i = 0; i < dist.size(); ++i) {
+            local_count += count_row_triangles(neighbors(dist.local, i), row, adaptive);
+        }
+    } else {
+        for (int i = 0; i < dist.size(); ++i) {
+            local_count += count_row_triangles(neighbors(dist.local, i), row, adaptive);
+        }
     }
     std::uint64_t total = 0;
     MPI_Reduce(&local_count, &total, 1, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD);

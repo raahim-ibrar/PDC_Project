@@ -31,10 +31,96 @@ inline Graph undirected_view(const Graph& graph, bool forward_only) {
     return make_graph(n, std::move(edges));
 }
 
-inline int next_label(int vertex, std::span<const int> adjacent, const std::vector<int>& labels) {
+template <typename Emit>
+void merge_neighbors(std::span<const int> incoming, std::span<const int> outgoing,
+                     int vertex, Emit emit) {
+    std::size_t a = 0;
+    std::size_t b = 0;
+    while (a < incoming.size() || b < outgoing.size()) {
+        int neighbor;
+        if (b == outgoing.size() || (a < incoming.size() && incoming[a] < outgoing[b])) {
+            neighbor = incoming[a++];
+        } else {
+            neighbor = outgoing[b++];
+            if (a < incoming.size() && incoming[a] == neighbor) {
+                ++a;
+            }
+        }
+        if (neighbor != vertex) {
+            emit(neighbor);
+        }
+    }
+}
+
+inline Graph merge_undirected_rows(const Graph& graph, int workers) {
+    const int n = static_cast<int>(graph.out_degree.size());
+    const auto outgoing = outgoing_view(graph);
+    Graph result{std::vector<std::size_t>(n + 1), {}, std::vector<std::size_t>(n)};
+    #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
+    for (int v = 0; v < n; ++v) {
+        merge_neighbors(neighbors(graph, v), neighbors(outgoing, v), v,
+                        [&](int) { ++result.out_degree[v]; });
+    }
+    std::partial_sum(result.out_degree.begin(), result.out_degree.end(), result.offset.begin() + 1);
+    result.source.resize(result.offset.back());
+    #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
+    for (int v = 0; v < n; ++v) {
+        auto index = result.offset[v];
+        merge_neighbors(neighbors(graph, v), neighbors(outgoing, v), v,
+                        [&](int u) { result.source[index++] = u; });
+    }
+    return result;
+}
+
+inline Graph oriented_rows(const Graph& graph, bool degree_order, int workers) {
+    const int n = static_cast<int>(graph.out_degree.size());
+    std::vector<int> vertex_at(n), id_of(n);
+    std::iota(vertex_at.begin(), vertex_at.end(), 0);
+    if (degree_order) {
+        std::sort(vertex_at.begin(), vertex_at.end(), [&](int a, int b) {
+            return std::pair(graph.out_degree[a], a) < std::pair(graph.out_degree[b], b);
+        });
+    }
+    for (int v = 0; v < n; ++v) {
+        id_of[vertex_at[v]] = v;
+    }
+    Graph result{std::vector<std::size_t>(n + 1), {}, std::vector<std::size_t>(n)};
+    #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
+    for (int v = 0; v < n; ++v) {
+        for (int u : neighbors(graph, vertex_at[v])) {
+            result.offset[v + 1] += id_of[u] > v;
+        }
+    }
+    std::partial_sum(result.offset.begin(), result.offset.end(), result.offset.begin());
+    result.source.resize(result.offset.back());
+    #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
+    for (int v = 0; v < n; ++v) {
+        const auto begin = result.offset[v];
+        auto index = begin;
+        for (int u : neighbors(graph, vertex_at[v])) {
+            if (id_of[u] > v) {
+                result.source[index++] = id_of[u];
+            }
+        }
+        if (degree_order) {
+            std::sort(result.source.begin() + begin, result.source.begin() + index);
+        }
+    }
+    for (int u : result.source) {
+        ++result.out_degree[u];
+    }
+    return result;
+}
+
+template <bool Jump = false>
+int next_label(int vertex, std::span<const int> adjacent, const std::vector<int>& labels) {
     int label = labels[vertex];
     for (int neighbor : adjacent) {
         label = std::min(label, labels[neighbor]);
+    }
+    if constexpr (Jump) {
+        // Read only the previous round. Each label still belongs to this component.
+        return labels[label];
     }
     return label;
 }
@@ -45,7 +131,8 @@ struct Components {
     std::uint64_t label_payload_ints = 0;
 };
 
-inline Components components(const Graph& graph, bool parallel, int workers) {
+template <bool Jump = false>
+Components components(const Graph& graph, bool parallel, int workers) {
     const int n = static_cast<int>(graph.out_degree.size());
     std::vector<int> labels(n), next(n);
     std::iota(labels.begin(), labels.end(), 0);
@@ -54,12 +141,12 @@ inline Components components(const Graph& graph, bool parallel, int workers) {
         if (parallel) {
             #pragma omp parallel for num_threads(workers) schedule(static) reduction(|:changed)
             for (int v = 0; v < n; ++v) {
-                next[v] = next_label(v, neighbors(graph, v), labels);
+                next[v] = next_label<Jump>(v, neighbors(graph, v), labels);
                 changed |= next[v] != labels[v];
             }
         } else {
             for (int v = 0; v < n; ++v) {
-                next[v] = next_label(v, neighbors(graph, v), labels);
+                next[v] = next_label<Jump>(v, neighbors(graph, v), labels);
                 changed |= next[v] != labels[v];
             }
         }

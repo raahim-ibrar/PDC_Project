@@ -32,7 +32,10 @@ Options parse(int argc, char** argv) {
     if (argc < 5 || argc > 6) {
         throw std::runtime_error(
             "Usage: graphbench {pr|cc|tc} GRAPH {serial|omp|omp-balanced|omp-dynamic16384|"
-            "omp-dynamic256|mpi|mpi-balanced|mpi-sparse|omp-adaptive|mpi-adaptive} WORKERS [TRIALS]");
+            "omp-dynamic256|omp-dynamic1024|omp-guided|omp-simd|mpi|mpi-balanced|mpi-fused|mpi-fused-balanced|"
+            "mpi-fused-hybrid|mpi-sparse|omp-adaptive|mpi-adaptive|omp-csr|mpi-csr|"
+            "omp-csr-jump|mpi-csr-jump|omp-degree|mpi-degree|mpi-degree-hybrid|serial-csr|"
+            "serial-degree} WORKERS [TRIALS]");
     }
     const std::string_view name = argv[1];
     Kernel kernel;
@@ -49,18 +52,29 @@ Options parse(int argc, char** argv) {
     if (backend != "serial" && backend != "omp" && backend != "mpi"
         && !(kernel == Kernel::pr && (backend == "omp-balanced"
             || backend == "omp-dynamic16384" || backend == "omp-dynamic256"
-            || backend == "mpi-balanced"))
-        && !(kernel == Kernel::cc && backend == "mpi-sparse")
-        && !(kernel == Kernel::tc && (backend == "omp-adaptive" || backend == "mpi-adaptive"))) {
+            || backend == "mpi-balanced" || backend == "omp-guided" || backend == "omp-simd"
+            || backend == "omp-dynamic1024"
+            || backend == "mpi-fused" || backend == "mpi-fused-balanced"
+            || backend == "mpi-fused-hybrid"))
+        && !(kernel != Kernel::pr && (backend == "omp-csr" || backend == "mpi-csr"
+            || backend == "serial-csr"))
+        && !(kernel == Kernel::cc && (backend == "mpi-sparse" || backend == "omp-csr-jump"
+            || backend == "mpi-csr-jump"))
+        && !(kernel == Kernel::tc && (backend == "omp-adaptive" || backend == "mpi-adaptive"
+            || backend == "omp-degree" || backend == "mpi-degree" || backend == "mpi-degree-hybrid"
+            || backend == "serial-degree"))) {
         throw std::runtime_error("Invalid backend for this kernel.");
     }
     const int workers = positive_integer(argv[4]);
-    if (backend == "serial" && workers != 1) {
+    if (backend.starts_with("serial") && workers != 1) {
         throw std::runtime_error("The serial backend uses one worker.");
     }
     if (backend.starts_with("omp")
         && workers > std::min(omp_get_num_procs(), omp_get_thread_limit())) {
         throw std::runtime_error("Requested OpenMP workers exceed the available limit.");
+    }
+    if (backend.ends_with("-hybrid") && std::min(omp_get_num_procs(), omp_get_thread_limit()) < 2) {
+        throw std::runtime_error("Hybrid modes require two OpenMP threads per rank.");
     }
     return {kernel, name, argv[2], backend, workers, argc == 6 ? positive_integer(argv[5]) : 16};
 }
@@ -89,17 +103,28 @@ Input load(const Options& options) {
     return {std::move(graph), {}, count};
 }
 
-const Graph& prepare(Kernel kernel, const Graph& input, Graph& converted) {
-    if (kernel == Kernel::pr) {
+const Graph& prepare(const Options& options, const Graph& input, Graph& converted) {
+    if (options.kernel == Kernel::pr) {
         return input;
     }
-    converted = undirected_view(input, kernel == Kernel::tc);
+    const bool degree_order = options.backend.ends_with("-degree") || options.backend == "mpi-degree-hybrid";
+    if (options.backend.ends_with("-csr") || options.backend.ends_with("-csr-jump") || degree_order) {
+        const int threads = options.backend.starts_with("omp") ? options.workers : 1;
+        auto merged = merge_undirected_rows(input, threads);
+        converted = options.kernel == Kernel::tc
+            ? oriented_rows(merged, degree_order, threads) : std::move(merged);
+    } else {
+        converted = undirected_view(input, options.kernel == Kernel::tc);
+    }
     return converted;
 }
 
 Answer solve_local(const Options& options, const Graph& graph) {
     const bool parallel = options.backend.starts_with("omp");
     if (options.kernel == Kernel::cc) {
+        if (options.backend == "omp-csr-jump") {
+            return components<true>(graph, parallel, options.workers);
+        }
         return components(graph, parallel, options.workers);
     }
     if (options.kernel == Kernel::tc) {
@@ -115,6 +140,12 @@ Answer solve_local(const Options& options, const Graph& graph) {
         schedule = Schedule::coarse;
     } else if (options.backend == "omp-dynamic256") {
         schedule = Schedule::fine;
+    } else if (options.backend == "omp-guided") {
+        schedule = Schedule::guided;
+    } else if (options.backend == "omp-dynamic1024") {
+        schedule = Schedule::medium;
+    } else if (options.backend == "omp-simd") {
+        schedule = Schedule::fine_simd;
     }
     auto result = parallel_pagerank(graph, schedule, options.workers);
     if (result.threads != options.workers) {
@@ -125,10 +156,19 @@ Answer solve_local(const Options& options, const Graph& graph) {
 
 Answer solve_distributed(const Options& options, const Distribution& dist) {
     if (options.kernel == Kernel::pr) {
-        return mpi_pagerank(dist);
+        if (options.backend == "mpi-fused-hybrid") {
+            return mpi_pagerank<true, true>(dist);
+        }
+        return options.backend.starts_with("mpi-fused") ? mpi_pagerank<true>(dist) : mpi_pagerank(dist);
     }
     if (options.kernel == Kernel::cc) {
+        if (options.backend == "mpi-csr-jump") {
+            return mpi_components<true>(dist);
+        }
         return options.backend == "mpi-sparse" ? mpi_components_sparse(dist) : mpi_components(dist);
+    }
+    if (options.backend == "mpi-degree-hybrid") {
+        return mpi_triangle_count<true>(dist, false);
     }
     return mpi_triangle_count(dist, options.backend == "mpi-adaptive");
 }
@@ -181,9 +221,9 @@ void benchmark(const Options& options, bool distributed, int rank) {
             MPI_Barrier(MPI_COMM_WORLD);
             const double start = MPI_Wtime();
             Graph converted;
-            const auto& graph = rank == 0 ? prepare(options.kernel, input.graph, converted) : input.graph;
+            const auto& graph = rank == 0 ? prepare(options, input.graph, converted) : input.graph;
             const auto dist = distribute(graph, rank, options.workers,
-                                         options.backend == "mpi-balanced",
+                                         options.backend.ends_with("-balanced"),
                                          options.kernel == Kernel::pr);
             answer = solve_distributed(options, dist);
             const double local_ms = (MPI_Wtime() - start) * 1000.0;
@@ -203,7 +243,7 @@ void benchmark(const Options& options, bool distributed, int rank) {
         } else {
             const auto start = Clock::now();
             Graph converted;
-            answer = solve_local(options, prepare(options.kernel, input.graph, converted));
+            answer = solve_local(options, prepare(options, input.graph, converted));
             total = elapsed_ms(start);
         }
         if (rank == 0) {
@@ -222,7 +262,15 @@ int main(int argc, char** argv) {
         omp_set_dynamic(0);
         mpi_active = options.backend.starts_with("mpi");
         if (mpi_active) {
-            MPI_Init(&argc, &argv);
+            if (options.backend.ends_with("-hybrid")) {
+                int provided = MPI_THREAD_SINGLE;
+                MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
+                if (provided < MPI_THREAD_FUNNELED) {
+                    throw std::runtime_error("Hybrid mode requires MPI_THREAD_FUNNELED.");
+                }
+            } else {
+                MPI_Init(&argc, &argv);
+            }
             int size = 0;
             MPI_Comm_rank(MPI_COMM_WORLD, &rank);
             MPI_Comm_size(MPI_COMM_WORLD, &size);
