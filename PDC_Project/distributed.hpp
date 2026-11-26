@@ -10,14 +10,17 @@ namespace noxans {
 
 struct Distribution {
     int rank;
+    // Rank r owns vertices [bounds[r], bounds[r + 1]). Empty ranges are allowed.
     std::vector<int> bounds;
     std::vector<int> counts;
+    // CSR row indices are local. The neighbor IDs in source are still global.
     Graph local;
 
     int begin() const { return bounds[rank]; }
     int size() const { return counts[rank]; }
     int vertices() const { return bounds.back(); }
     int owner(int vertex) const {
+        // Skip repeated boundaries belonging to empty ranks.
         return static_cast<int>(std::upper_bound(bounds.begin(), bounds.end(), vertex)
                                 - bounds.begin()) - 1;
     }
@@ -48,6 +51,8 @@ inline Distribution distribute(const Graph& graph, int rank, int ranks, bool bal
     for (int r = 0; r < ranks; ++r) {
         dist.counts[r] = dist.bounds[r + 1] - dist.bounds[r];
     }
+    // Scatter row lengths and edge slices separately so each rank can rebuild
+    // its own CSR offsets starting at zero.
     std::vector<int> row_lengths, out_degrees, edge_counts, edge_offsets;
     if (rank == 0) {
         row_lengths.resize(n);
@@ -83,34 +88,39 @@ inline Distribution distribute(const Graph& graph, int rank, int ranks, bool bal
 
 template <bool Fused = false, bool Hybrid = false>
 Result mpi_pagerank(const Distribution& dist) {
+    static_assert(!Hybrid || Fused, "The hybrid mode uses fused reductions.");
     const int n = dist.vertices();
     std::vector<double> scores(dist.size(), 1.0 / n);
-    std::vector<double> local_share(dist.size()), contribution(n);
-    double dangling = 0.0;
+    std::vector<double> local_contributions(dist.size()), contribution(n);
+    double dangling_mass = 0.0;
     if constexpr (Fused) {
+        // All scores start at 1/n. Later rounds get the dangling mass from
+        // the previous round's convergence reduction.
         const auto local_sinks = std::count(dist.local.out_degree.begin(), dist.local.out_degree.end(), 0);
-        dangling = static_cast<double>(local_sinks) / n;
-        MPI_Allreduce(MPI_IN_PLACE, &dangling, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+        dangling_mass = static_cast<double>(local_sinks) / n;
+        MPI_Allreduce(MPI_IN_PLACE, &dangling_mass, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
     }
     for (int iteration = 1; iteration <= iteration_limit; ++iteration) {
         if constexpr (!Fused) {
-            dangling = 0.0;
+            dangling_mass = 0.0;
         }
         for (int i = 0; i < dist.size(); ++i) {
             const auto degree = dist.local.out_degree[i];
-            local_share[i] = degree ? scores[i] / static_cast<double>(degree) : 0.0;
+            local_contributions[i] = degree ? scores[i] / static_cast<double>(degree) : 0.0;
             if constexpr (!Fused) {
                 if (degree == 0) {
-                    dangling += scores[i];
+                    dangling_mass += scores[i];
                 }
             }
         }
         if constexpr (!Fused) {
-            MPI_Allreduce(MPI_IN_PLACE, &dangling, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+            MPI_Allreduce(MPI_IN_PLACE, &dangling_mass, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
         }
-        MPI_Allgatherv(local_share.data(), dist.size(), MPI_DOUBLE, contribution.data(),
+        MPI_Allgatherv(local_contributions.data(), dist.size(), MPI_DOUBLE, contribution.data(),
                        dist.counts.data(), dist.bounds.data(), MPI_DOUBLE, MPI_COMM_WORLD);
-        const double base = (1.0 - damping + damping * dangling) / n;
+        // Contributions now hold the previous scores' shares. Each update
+        // can overwrite its own score without affecting another vertex.
+        const double base = (1.0 - damping + damping * dangling_mass) / n;
         const auto update = [&](int i) {
             const double updated = pull_rank(dist.local, contribution, i, base);
             const double delta = std::abs(updated - scores[i]);
@@ -141,7 +151,7 @@ Result mpi_pagerank(const Distribution& dist) {
         MPI_Allreduce(MPI_IN_PLACE, sums.data(), Fused ? 2 : 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
         const double change = sums[0];
         if constexpr (Fused) {
-            dangling = sums[1];
+            dangling_mass = sums[1];
         }
         if (change < tolerance) {
             Result result{};
@@ -200,6 +210,7 @@ inline Messages exchange(const std::vector<std::vector<int>>& outgoing) {
         send.values.insert(send.values.end(), outgoing[r].begin(), outgoing[r].end());
     }
     mpi_count(send.values.size());
+    // Exchange lengths first so each rank can allocate and index its receive buffer.
     MPI_Alltoall(send.counts.data(), 1, MPI_INT, receive.counts.data(), 1, MPI_INT, MPI_COMM_WORLD);
     std::size_t total = 0;
     for (std::size_t r = 0; r < ranks; ++r) {
@@ -213,6 +224,13 @@ inline Messages exchange(const std::vector<std::vector<int>>& outgoing) {
     return receive;
 }
 
+inline void deduplicate_requests(std::vector<std::vector<int>>& requests) {
+    for (auto& request : requests) {
+        std::sort(request.begin(), request.end());
+        request.erase(std::unique(request.begin(), request.end()), request.end());
+    }
+}
+
 inline Components mpi_components_sparse(const Distribution& dist) {
     const int ranks = mpi_count(dist.counts.size());
     // Every remote label starts at its own vertex ID. Find its consumers once.
@@ -223,10 +241,7 @@ inline Components mpi_components_sparse(const Distribution& dist) {
             requests[owner].push_back(neighbor);
         }
     }
-    for (auto& request : requests) {
-        std::sort(request.begin(), request.end());
-        request.erase(std::unique(request.begin(), request.end()), request.end());
-    }
+    deduplicate_requests(requests);
     const auto subscribers = exchange(requests);
     std::vector<int> labels(dist.vertices()), next(dist.size());
     std::iota(labels.begin(), labels.end(), 0);
@@ -249,6 +264,7 @@ inline Components mpi_components_sparse(const Distribution& dist) {
                         dist.counts.data(), dist.bounds.data(), MPI_INT, 0, MPI_COMM_WORLD);
             return result;
         }
+        // Each subscriber gets (vertex, new label) pairs for changes it needs.
         for (int r = 0; r < ranks; ++r) {
             updates[r].clear();
             for (int v : subscribers.from(r)) {
@@ -274,6 +290,7 @@ std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
     std::vector<std::vector<int>> requests(ranks), replies(ranks);
     for (int i = 0; i < dist.size(); ++i) {
         const auto row = neighbors(dist.local, i);
+        // Only request rows that can be intersected with a nonempty suffix.
         for (std::size_t j = 0; j + 1 < row.size(); ++j) {
             const int owner = dist.owner(row[j]);
             if (owner != dist.rank) {
@@ -281,11 +298,9 @@ std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
             }
         }
     }
-    for (auto& request : requests) {
-        std::sort(request.begin(), request.end());
-        request.erase(std::unique(request.begin(), request.end()), request.end());
-    }
+    deduplicate_requests(requests);
     const auto incoming = exchange(requests);
+    // Send each row as [length, neighbor IDs] in the order it was requested.
     for (int r = 0; r < ranks; ++r) {
         for (int vertex : incoming.from(r)) {
             const auto row = neighbors(dist.local, vertex - dist.begin());
@@ -294,6 +309,7 @@ std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
         }
     }
     const auto received = exchange(replies);
+    // These spans borrow the receive buffer, which stays alive through counting.
     std::unordered_map<int, std::span<const int>> remote_rows;
     for (int r = 0; r < ranks; ++r) {
         auto message = received.from(r);

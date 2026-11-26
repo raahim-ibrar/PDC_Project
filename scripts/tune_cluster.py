@@ -49,6 +49,7 @@ FIXTURES = {
     "cc": (("cycle", 1), ("triangles", 3), ("triangle_skew", 2)),
     "tc": (("cycle", 1), ("isolated", 0), ("triangles", 2), ("triangle_skew", 1)),
 }
+KNOWN_TRIANGLES = {"gnutella31": 2024, "grid_256": 0}
 
 
 def verify(backends_by_kernel):
@@ -71,51 +72,65 @@ def write_csv(path, rows):
     temporary.replace(path)
 
 
+def measure_kernel(graph, kernel, configs, trials, seed, expected_triangles=None):
+    order = list(configs)
+    Random(seed).shuffle(order)
+    samples = {config: [] for config in configs}
+    raw = []
+    # Reverse the order for the second block so no mode always runs first.
+    for block, batch in enumerate((order, order[::-1]), start=1):
+        for backend, workers in batch:
+            rows = cluster.run(kernel, graph, backend, workers, trials)
+            if expected_triangles is not None:
+                if any(int(row["result_count"]) != expected_triangles for row in rows):
+                    raise ValueError(f"Wrong triangle count on {graph}: expected {expected_triangles}")
+            measured = [{"block": block, **row} for row in rows]
+            raw.extend(measured)
+            samples[backend, workers].extend(measured)
+    return raw, samples
+
+
+def summarize_kernel(graph, kernel, samples, baseline, trials):
+    serial_ms = median(float(row["total_ms"]) for row in samples[baseline, 1])
+    summaries = []
+    for (backend, workers), rows in samples.items():
+        durations = [float(row["total_ms"]) for row in rows]
+        q1, _, q3 = quantiles(durations, method="inclusive")
+        center = median(durations)
+        summaries.append({
+            "graph": graph, "kernel": kernel, "backend": backend, "workers": workers,
+            "threads_per_rank": 2 if backend.endswith("-hybrid") else 1,
+            "iterations": rows[0]["iterations"],
+            "median_ms": f"{center:.6f}", "iqr_ms": f"{q3-q1:.6f}",
+            "first_block_ms": f"{median(durations[:trials]):.6f}",
+            "second_block_ms": f"{median(durations[trials:]):.6f}",
+            "speedup": f"{serial_ms/center:.6f}",
+        })
+    return summaries
+
+
 def benchmark(graphs, requested, directory, trials, follow_up, extended=False):
     directory.mkdir(parents=True, exist_ok=True)
     raw = []
     summaries = []
-    for graph in graphs:
-        modes = EXTENDED if extended else (FOLLOW_UP if follow_up else BACKENDS)
-        if graph == "path_2048":
-            modes = {"cc": modes["cc"]}
-        for kernel, backends in modes.items():
-            def configuration(backend):
-                if backend.startswith("serial"):
-                    return backend, 1
-                return backend, 4 if follow_up and backend.startswith("omp") else requested
+    modes = EXTENDED if extended else (FOLLOW_UP if follow_up else BACKENDS)
 
+    def configuration(backend):
+        if backend.startswith("serial"):
+            return backend, 1
+        return backend, 4 if follow_up and backend.startswith("omp") else requested
+
+    for graph in graphs:
+        graph_modes = {"cc": modes["cc"]} if graph == "path_2048" else modes
+        for kernel, backends in graph_modes.items():
             configs = list(backends) if extended else list(map(configuration, backends))
-            order = configs.copy()
-            Random(f"{graph}/{kernel}/{requested}").shuffle(order)
-            values = {config: [] for config in configs}
-            iterations = {}
-            for block, batch in enumerate((order, order[::-1]), start=1):
-                for backend, workers in batch:
-                    rows = cluster.run(kernel, graph, backend, workers, trials)
-                    if extended and kernel == "tc" and graph in ("gnutella31", "grid_256"):
-                        expected = 2024 if graph == "gnutella31" else 0
-                        if any(int(row["result_count"]) != expected for row in rows):
-                            raise ValueError(f"Wrong triangle count on {graph}: expected {expected}")
-                    raw.extend({"block": block, **row} for row in rows)
-                    values[backend, workers].extend(float(row["total_ms"]) for row in rows)
-                    iterations[backend, workers] = rows[0]["iterations"]
+            expected = KNOWN_TRIANGLES.get(graph) if extended and kernel == "tc" else None
+            measured, samples = measure_kernel(
+                graph, kernel, configs, trials, f"{graph}/{kernel}/{requested}", expected
+            )
             baseline = "serial-csr" if extended and kernel != "pr" else "serial"
-            serial = median(values[baseline, 1])
-            for backend, workers in configs:
-                samples = values[backend, workers]
-                q1, _, q3 = quantiles(samples, method="inclusive")
-                center = median(samples)
-                summaries.append({
-                    "graph": graph, "kernel": kernel, "backend": backend,
-                    "workers": workers,
-                    "threads_per_rank": 2 if backend.endswith("-hybrid") else 1,
-                    "iterations": iterations[backend, workers],
-                    "median_ms": f"{center:.6f}", "iqr_ms": f"{q3-q1:.6f}",
-                    "first_block_ms": f"{median(samples[:trials]):.6f}",
-                    "second_block_ms": f"{median(samples[trials:]):.6f}",
-                    "speedup": f"{serial/center:.6f}",
-                })
+            raw.extend(measured)
+            summaries.extend(summarize_kernel(graph, kernel, samples, baseline, trials))
             print(f"Completed {graph} {kernel}, {len(configs)} configurations", flush=True)
         write_csv(directory / "trials.csv", raw)
         write_csv(directory / "summary.csv", summaries)

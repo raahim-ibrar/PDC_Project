@@ -34,6 +34,7 @@ inline Graph undirected_view(const Graph& graph, bool forward_only) {
 template <typename Emit>
 void merge_neighbors(std::span<const int> incoming, std::span<const int> outgoing,
                      int vertex, Emit emit) {
+    // Both rows are sorted. An edge in both directions contributes one neighbor.
     std::size_t a = 0;
     std::size_t b = 0;
     while (a < incoming.size() || b < outgoing.size()) {
@@ -56,6 +57,7 @@ inline Graph merge_undirected_rows(const Graph& graph, int workers) {
     const int n = static_cast<int>(graph.out_degree.size());
     const auto outgoing = outgoing_view(graph);
     Graph result{std::vector<std::size_t>(n + 1), {}, std::vector<std::size_t>(n)};
+    // Count first, then use a prefix sum to give each row its own write range.
     #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
     for (int v = 0; v < n; ++v) {
         merge_neighbors(neighbors(graph, v), neighbors(outgoing, v), v,
@@ -74,21 +76,22 @@ inline Graph merge_undirected_rows(const Graph& graph, int workers) {
 
 inline Graph oriented_rows(const Graph& graph, bool degree_order, int workers) {
     const int n = static_cast<int>(graph.out_degree.size());
-    std::vector<int> vertex_at(n), id_of(n);
-    std::iota(vertex_at.begin(), vertex_at.end(), 0);
+    // Renumber vertices in the chosen order, then keep edges toward higher IDs.
+    std::vector<int> old_id(n), new_id(n);
+    std::iota(old_id.begin(), old_id.end(), 0);
     if (degree_order) {
-        std::sort(vertex_at.begin(), vertex_at.end(), [&](int a, int b) {
+        std::sort(old_id.begin(), old_id.end(), [&](int a, int b) {
             return std::pair(graph.out_degree[a], a) < std::pair(graph.out_degree[b], b);
         });
     }
     for (int v = 0; v < n; ++v) {
-        id_of[vertex_at[v]] = v;
+        new_id[old_id[v]] = v;
     }
     Graph result{std::vector<std::size_t>(n + 1), {}, std::vector<std::size_t>(n)};
     #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
     for (int v = 0; v < n; ++v) {
-        for (int u : neighbors(graph, vertex_at[v])) {
-            result.offset[v + 1] += id_of[u] > v;
+        for (int u : neighbors(graph, old_id[v])) {
+            result.offset[v + 1] += new_id[u] > v;
         }
     }
     std::partial_sum(result.offset.begin(), result.offset.end(), result.offset.begin());
@@ -97,9 +100,9 @@ inline Graph oriented_rows(const Graph& graph, bool degree_order, int workers) {
     for (int v = 0; v < n; ++v) {
         const auto begin = result.offset[v];
         auto index = begin;
-        for (int u : neighbors(graph, vertex_at[v])) {
-            if (id_of[u] > v) {
-                result.source[index++] = id_of[u];
+        for (int u : neighbors(graph, old_id[v])) {
+            if (new_id[u] > v) {
+                result.source[index++] = new_id[u];
             }
         }
         if (degree_order) {
@@ -194,6 +197,7 @@ inline std::vector<int> union_find_labels(const Graph& graph) {
 template <typename Row>
 std::uint64_t count_row_triangles(std::span<const int> forward, Row row, bool adaptive) {
     std::uint64_t count = 0;
+    // For u < v < w, look for w after v in u's row and in v's forward row.
     for (std::size_t j = 0; j + 1 < forward.size(); ++j) {
         const auto other = row(forward[j]);
         if (adaptive) {

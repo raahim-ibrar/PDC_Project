@@ -8,13 +8,90 @@ namespace {
 using namespace noxans;
 
 enum class Kernel { pr, cc, tc };
+enum class Execution { serial, openmp, mpi };
+enum class Variant {
+    baseline, balanced, dynamic16384, dynamic256, dynamic1024, guided, simd,
+    fused, fused_balanced, fused_hybrid, sparse, adaptive, csr, jump, degree, degree_hybrid
+};
+
+struct Backend {
+    std::string_view name;
+    Execution execution;
+    Variant variant = Variant::baseline;
+
+    bool hybrid() const {
+        return variant == Variant::fused_hybrid || variant == Variant::degree_hybrid;
+    }
+};
+
+constexpr Backend common_backends[] = {
+    {"serial", Execution::serial}, {"omp", Execution::openmp}, {"mpi", Execution::mpi},
+};
+constexpr Backend pagerank_backends[] = {
+    {"omp-balanced", Execution::openmp, Variant::balanced},
+    {"omp-dynamic16384", Execution::openmp, Variant::dynamic16384},
+    {"omp-dynamic256", Execution::openmp, Variant::dynamic256},
+    {"omp-dynamic1024", Execution::openmp, Variant::dynamic1024},
+    {"omp-guided", Execution::openmp, Variant::guided},
+    {"omp-simd", Execution::openmp, Variant::simd},
+    {"mpi-balanced", Execution::mpi, Variant::balanced},
+    {"mpi-fused", Execution::mpi, Variant::fused},
+    {"mpi-fused-balanced", Execution::mpi, Variant::fused_balanced},
+    {"mpi-fused-hybrid", Execution::mpi, Variant::fused_hybrid},
+};
+constexpr Backend csr_backends[] = {
+    {"serial-csr", Execution::serial, Variant::csr},
+    {"omp-csr", Execution::openmp, Variant::csr},
+    {"mpi-csr", Execution::mpi, Variant::csr},
+};
+constexpr Backend component_backends[] = {
+    {"mpi-sparse", Execution::mpi, Variant::sparse},
+    {"omp-csr-jump", Execution::openmp, Variant::jump},
+    {"mpi-csr-jump", Execution::mpi, Variant::jump},
+};
+constexpr Backend triangle_backends[] = {
+    {"omp-adaptive", Execution::openmp, Variant::adaptive},
+    {"mpi-adaptive", Execution::mpi, Variant::adaptive},
+    {"serial-degree", Execution::serial, Variant::degree},
+    {"omp-degree", Execution::openmp, Variant::degree},
+    {"mpi-degree", Execution::mpi, Variant::degree},
+    {"mpi-degree-hybrid", Execution::mpi, Variant::degree_hybrid},
+};
+
+Backend select_backend(Kernel kernel, std::string_view name) {
+    std::span<const Backend> additional;
+    switch (kernel) {
+        case Kernel::pr: additional = pagerank_backends; break;
+        case Kernel::cc: additional = component_backends; break;
+        case Kernel::tc: additional = triangle_backends; break;
+    }
+    const std::span<const Backend> csr = kernel == Kernel::pr
+        ? std::span<const Backend>{} : std::span<const Backend>{csr_backends};
+    const std::array groups{std::span<const Backend>{common_backends}, csr, additional};
+    for (const auto group : groups) {
+        for (const auto& backend : group) {
+            if (backend.name == name) {
+                return backend;
+            }
+        }
+    }
+    std::string supported = "Invalid backend for this kernel. Supported:";
+    for (const auto group : groups) {
+        for (const auto& backend : group) {
+            supported += ' ';
+            supported += backend.name;
+        }
+    }
+    throw std::runtime_error(supported);
+}
+
 using Answer = std::variant<Result, Components, std::uint64_t>;
 
 struct Options {
     Kernel kernel;
     std::string_view name;
     const char* path;
-    std::string_view backend;
+    Backend backend;
     int workers;
     int trials;
 };
@@ -30,12 +107,7 @@ int positive_integer(std::string_view text) {
 
 Options parse(int argc, char** argv) {
     if (argc < 5 || argc > 6) {
-        throw std::runtime_error(
-            "Usage: graphbench {pr|cc|tc} GRAPH {serial|omp|omp-balanced|omp-dynamic16384|"
-            "omp-dynamic256|omp-dynamic1024|omp-guided|omp-simd|mpi|mpi-balanced|mpi-fused|mpi-fused-balanced|"
-            "mpi-fused-hybrid|mpi-sparse|omp-adaptive|mpi-adaptive|omp-csr|mpi-csr|"
-            "omp-csr-jump|mpi-csr-jump|omp-degree|mpi-degree|mpi-degree-hybrid|serial-csr|"
-            "serial-degree} WORKERS [TRIALS]");
+        throw std::runtime_error("Usage: graphbench {pr|cc|tc} GRAPH BACKEND WORKERS [TRIALS]");
     }
     const std::string_view name = argv[1];
     Kernel kernel;
@@ -48,32 +120,16 @@ Options parse(int argc, char** argv) {
     } else {
         throw std::runtime_error("Kernel must be pr, cc, or tc.");
     }
-    const std::string_view backend = argv[3];
-    if (backend != "serial" && backend != "omp" && backend != "mpi"
-        && !(kernel == Kernel::pr && (backend == "omp-balanced"
-            || backend == "omp-dynamic16384" || backend == "omp-dynamic256"
-            || backend == "mpi-balanced" || backend == "omp-guided" || backend == "omp-simd"
-            || backend == "omp-dynamic1024"
-            || backend == "mpi-fused" || backend == "mpi-fused-balanced"
-            || backend == "mpi-fused-hybrid"))
-        && !(kernel != Kernel::pr && (backend == "omp-csr" || backend == "mpi-csr"
-            || backend == "serial-csr"))
-        && !(kernel == Kernel::cc && (backend == "mpi-sparse" || backend == "omp-csr-jump"
-            || backend == "mpi-csr-jump"))
-        && !(kernel == Kernel::tc && (backend == "omp-adaptive" || backend == "mpi-adaptive"
-            || backend == "omp-degree" || backend == "mpi-degree" || backend == "mpi-degree-hybrid"
-            || backend == "serial-degree"))) {
-        throw std::runtime_error("Invalid backend for this kernel.");
-    }
+    const auto backend = select_backend(kernel, argv[3]);
     const int workers = positive_integer(argv[4]);
-    if (backend.starts_with("serial") && workers != 1) {
+    const int max_threads = std::min(omp_get_num_procs(), omp_get_thread_limit());
+    if (backend.execution == Execution::serial && workers != 1) {
         throw std::runtime_error("The serial backend uses one worker.");
     }
-    if (backend.starts_with("omp")
-        && workers > std::min(omp_get_num_procs(), omp_get_thread_limit())) {
+    if (backend.execution == Execution::openmp && workers > max_threads) {
         throw std::runtime_error("Requested OpenMP workers exceed the available limit.");
     }
-    if (backend.ends_with("-hybrid") && std::min(omp_get_num_procs(), omp_get_thread_limit()) < 2) {
+    if (backend.hybrid() && max_threads < 2) {
         throw std::runtime_error("Hybrid modes require two OpenMP threads per rank.");
     }
     return {kernel, name, argv[2], backend, workers, argc == 6 ? positive_integer(argv[5]) : 16};
@@ -107,9 +163,11 @@ const Graph& prepare(const Options& options, const Graph& input, Graph& converte
     if (options.kernel == Kernel::pr) {
         return input;
     }
-    const bool degree_order = options.backend.ends_with("-degree") || options.backend == "mpi-degree-hybrid";
-    if (options.backend.ends_with("-csr") || options.backend.ends_with("-csr-jump") || degree_order) {
-        const int threads = options.backend.starts_with("omp") ? options.workers : 1;
+    const auto variant = options.backend.variant;
+    const bool degree_order = variant == Variant::degree || variant == Variant::degree_hybrid;
+    if (variant == Variant::csr || variant == Variant::jump || degree_order) {
+        // On MPI runs, rank 0 prepares CSR before scattering its rows.
+        const int threads = options.backend.execution == Execution::openmp ? options.workers : 1;
         auto merged = merge_undirected_rows(input, threads);
         converted = options.kernel == Kernel::tc
             ? oriented_rows(merged, degree_order, threads) : std::move(merged);
@@ -119,34 +177,34 @@ const Graph& prepare(const Options& options, const Graph& input, Graph& converte
     return converted;
 }
 
+Schedule pagerank_schedule(Variant variant) {
+    switch (variant) {
+        case Variant::balanced: return Schedule::balanced;
+        case Variant::dynamic16384: return Schedule::coarse;
+        case Variant::dynamic256: return Schedule::fine;
+        case Variant::dynamic1024: return Schedule::medium;
+        case Variant::guided: return Schedule::guided;
+        case Variant::simd: return Schedule::fine_simd;
+        default: return Schedule::fixed;
+    }
+}
+
 Answer solve_local(const Options& options, const Graph& graph) {
-    const bool parallel = options.backend.starts_with("omp");
+    const bool parallel = options.backend.execution == Execution::openmp;
+    const auto variant = options.backend.variant;
     if (options.kernel == Kernel::cc) {
-        if (options.backend == "omp-csr-jump") {
+        if (variant == Variant::jump) {
             return components<true>(graph, parallel, options.workers);
         }
         return components(graph, parallel, options.workers);
     }
     if (options.kernel == Kernel::tc) {
-        return triangle_count(graph, parallel, options.workers, options.backend == "omp-adaptive");
+        return triangle_count(graph, parallel, options.workers, variant == Variant::adaptive);
     }
     if (!parallel) {
         return sequential_pagerank(graph);
     }
-    auto schedule = Schedule::fixed;
-    if (options.backend == "omp-balanced") {
-        schedule = Schedule::balanced;
-    } else if (options.backend == "omp-dynamic16384") {
-        schedule = Schedule::coarse;
-    } else if (options.backend == "omp-dynamic256") {
-        schedule = Schedule::fine;
-    } else if (options.backend == "omp-guided") {
-        schedule = Schedule::guided;
-    } else if (options.backend == "omp-dynamic1024") {
-        schedule = Schedule::medium;
-    } else if (options.backend == "omp-simd") {
-        schedule = Schedule::fine_simd;
-    }
+    const auto schedule = pagerank_schedule(variant);
     auto result = parallel_pagerank(graph, schedule, options.workers);
     if (result.threads != options.workers) {
         throw std::runtime_error("OpenMP did not create the requested team.");
@@ -155,26 +213,79 @@ Answer solve_local(const Options& options, const Graph& graph) {
 }
 
 Answer solve_distributed(const Options& options, const Distribution& dist) {
+    const auto variant = options.backend.variant;
     if (options.kernel == Kernel::pr) {
-        if (options.backend == "mpi-fused-hybrid") {
+        if (variant == Variant::fused_hybrid) {
             return mpi_pagerank<true, true>(dist);
         }
-        return options.backend.starts_with("mpi-fused") ? mpi_pagerank<true>(dist) : mpi_pagerank(dist);
+        if (variant == Variant::fused || variant == Variant::fused_balanced) {
+            return mpi_pagerank<true>(dist);
+        }
+        return mpi_pagerank(dist);
     }
     if (options.kernel == Kernel::cc) {
-        if (options.backend == "mpi-csr-jump") {
+        if (variant == Variant::jump) {
             return mpi_components<true>(dist);
         }
-        return options.backend == "mpi-sparse" ? mpi_components_sparse(dist) : mpi_components(dist);
+        return variant == Variant::sparse ? mpi_components_sparse(dist) : mpi_components(dist);
     }
-    if (options.backend == "mpi-degree-hybrid") {
+    if (variant == Variant::degree_hybrid) {
         return mpi_triangle_count<true>(dist, false);
     }
-    return mpi_triangle_count(dist, options.backend == "mpi-adaptive");
+    return mpi_triangle_count(dist, variant == Variant::adaptive);
 }
 
-void verify_and_print(const Options& options, const Input& input, const Answer& answer,
-                      int trial, double total, double imbalance, std::uint64_t label_payload) {
+struct Measurement {
+    Answer answer;
+    double total_ms = 0.0;
+    double imbalance = 0.0;
+    std::uint64_t label_payload = 0;
+};
+
+Measurement run_local_trial(const Options& options, const Graph& input) {
+    Measurement result;
+    const auto start = Clock::now();
+    Graph converted;
+    result.answer = solve_local(options, prepare(options, input, converted));
+    result.total_ms = elapsed_ms(start);
+    return result;
+}
+
+Measurement run_mpi_trial(const Options& options, const Graph& input, int rank) {
+    Measurement result;
+    const bool pagerank = options.kernel == Kernel::pr;
+    const auto variant = options.backend.variant;
+    const bool balanced = variant == Variant::balanced || variant == Variant::fused_balanced;
+
+    // Time preprocessing, distribution, and solving from the same starting point.
+    MPI_Barrier(MPI_COMM_WORLD);
+    const double start = MPI_Wtime();
+    Graph converted;
+    const auto& graph = rank == 0 ? prepare(options, input, converted) : input;
+    const auto dist = distribute(graph, rank, options.workers, balanced, pagerank);
+    result.answer = solve_distributed(options, dist);
+    const double local_ms = (MPI_Wtime() - start) * 1000.0;
+    MPI_Reduce(&local_ms, &result.total_ms, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+
+    // These diagnostic reductions are outside the measured time.
+    if (pagerank) {
+        const std::uint64_t work = dist.local.source.size() + dist.size();
+        std::uint64_t max_work = 0;
+        MPI_Reduce(&work, &max_work, 1, MPI_UINT64_T, MPI_MAX, 0, MPI_COMM_WORLD);
+        if (rank == 0) {
+            const auto total_work = input.source.size() + input.out_degree.size();
+            result.imbalance = static_cast<double>(max_work) * options.workers / total_work;
+        }
+    } else if (options.kernel == Kernel::cc) {
+        const auto payload = std::get<Components>(result.answer).label_payload_ints;
+        MPI_Reduce(&payload, &result.label_payload, 1, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD);
+    }
+    return result;
+}
+
+void verify_and_print(const Options& options, const Input& input, const Measurement& measurement,
+                      std::int64_t trial) {
+    const auto& answer = measurement.answer;
     int iterations = 0;
     double residual = 0.0;
     std::uint64_t count = 0;
@@ -198,10 +309,10 @@ void verify_and_print(const Options& options, const Input& input, const Answer& 
         }
     }
     if (trial != 0) {
-        std::cout << options.name << ',' << options.backend << ',' << options.workers << ','
+        std::cout << options.name << ',' << options.backend.name << ',' << options.workers << ','
                   << input.graph.out_degree.size() << ',' << input.graph.source.size() << ','
-                  << trial << ',' << total << ',' << iterations << ',' << residual << ','
-                  << count << ',' << imbalance << ',' << label_payload << '\n';
+                  << trial << ',' << measurement.total_ms << ',' << iterations << ',' << residual << ','
+                  << count << ',' << measurement.imbalance << ',' << measurement.label_payload << '\n';
     }
 }
 
@@ -212,42 +323,12 @@ void benchmark(const Options& options, bool distributed, int rank) {
                   << "kernel,backend,workers,vertices,input_csr_edges,trial,total_ms,iterations,"
                      "residual,result_count,estimated_rank_work_max_over_mean,label_payload_ints\n";
     }
-    for (int sample = 0; sample <= options.trials; ++sample) {
-        Answer answer;
-        double total = 0.0;
-        double imbalance = 0.0;
-        std::uint64_t label_payload = 0;
-        if (distributed) {
-            MPI_Barrier(MPI_COMM_WORLD);
-            const double start = MPI_Wtime();
-            Graph converted;
-            const auto& graph = rank == 0 ? prepare(options, input.graph, converted) : input.graph;
-            const auto dist = distribute(graph, rank, options.workers,
-                                         options.backend.ends_with("-balanced"),
-                                         options.kernel == Kernel::pr);
-            answer = solve_distributed(options, dist);
-            const double local_ms = (MPI_Wtime() - start) * 1000.0;
-            MPI_Reduce(&local_ms, &total, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
-            if (options.kernel == Kernel::pr) {
-                const std::uint64_t work = dist.local.source.size() + dist.size();
-                std::uint64_t max_work = 0;
-                MPI_Reduce(&work, &max_work, 1, MPI_UINT64_T, MPI_MAX, 0, MPI_COMM_WORLD);
-                if (rank == 0) {
-                    imbalance = static_cast<double>(max_work) * options.workers
-                        / (input.graph.source.size() + input.graph.out_degree.size());
-                }
-            } else if (options.kernel == Kernel::cc) {
-                const auto payload = std::get<Components>(answer).label_payload_ints;
-                MPI_Reduce(&payload, &label_payload, 1, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD);
-            }
-        } else {
-            const auto start = Clock::now();
-            Graph converted;
-            answer = solve_local(options, prepare(options, input.graph, converted));
-            total = elapsed_ms(start);
-        }
+    // Trial zero is a warm-up. Verify it too, but only print the measured trials.
+    for (std::int64_t sample = 0; sample <= options.trials; ++sample) {
+        const auto measurement = distributed ? run_mpi_trial(options, input.graph, rank)
+                                             : run_local_trial(options, input.graph);
         if (rank == 0) {
-            verify_and_print(options, input, answer, sample, total, imbalance, label_payload);
+            verify_and_print(options, input, measurement, sample);
         }
     }
 }
@@ -260,9 +341,9 @@ int main(int argc, char** argv) {
     try {
         const auto options = parse(argc, argv);
         omp_set_dynamic(0);
-        mpi_active = options.backend.starts_with("mpi");
+        mpi_active = options.backend.execution == Execution::mpi;
         if (mpi_active) {
-            if (options.backend.ends_with("-hybrid")) {
+            if (options.backend.hybrid()) {
                 int provided = MPI_THREAD_SINGLE;
                 MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided);
                 if (provided < MPI_THREAD_FUNNELED) {
