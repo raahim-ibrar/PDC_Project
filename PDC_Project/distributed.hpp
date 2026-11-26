@@ -87,7 +87,7 @@ inline Distribution distribute(const Graph& graph, int rank, int ranks, bool bal
 }
 
 template <bool Fused = false, bool Hybrid = false>
-Result mpi_pagerank(const Distribution& dist) {
+Result mpi_pagerank(const Distribution& dist, double convergence_tolerance = tolerance) {
     static_assert(!Hybrid || Fused, "The hybrid mode uses fused reductions.");
     const int n = dist.vertices();
     std::vector<double> scores(dist.size(), 1.0 / n);
@@ -153,7 +153,7 @@ Result mpi_pagerank(const Distribution& dist) {
         if constexpr (Fused) {
             dangling_mass = sums[1];
         }
-        if (change < tolerance) {
+        if (change < convergence_tolerance) {
             Result result{};
             result.iterations = iteration;
             result.change = change;

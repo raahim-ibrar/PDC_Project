@@ -8,6 +8,8 @@ The Linux project runs synchronous pull PageRank, Weakly Connected Components an
 
 The [syllabus optimization study](OPTIMIZATION_STUDY.md) documents the later controlled comparisons of MPI reductions, CSR preparation, pointer jumping, degree ordering, scheduling, and SIMD.
 
+The [official GAP comparison](GAP_COMPARISON.md) compares Noxans with GAP's `pr_spmv`, `cc_sv`, and `tc` executables on the same GAP-generated graphs.
+
 - **PageRank** compares four OpenMP schedules and two MPI partitioners. Work-balanced ranges use cumulative CSR work `v + offset[v]`.
 - **Connected Components** propagates the minimum vertex ID along undirected edges. Compare full-vector MPI exchange with subscription-based exchange of changed boundary labels. Union-find independently checks the resulting labels.
 - **Triangle Counting** intersects sorted forward-neighbor lists. Compare ordinary merging with a variant that uses binary search for highly unequal list lengths. Both MPI modes request remote rows in batches and reduce local 64-bit counts.

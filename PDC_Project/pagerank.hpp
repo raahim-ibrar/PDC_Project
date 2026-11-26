@@ -107,7 +107,7 @@ inline double pull_rank_simd(const Graph& graph, const std::vector<double>& cont
     return base + damping * incoming;
 }
 
-inline Result sequential_pagerank(const Graph& graph) {
+inline Result sequential_pagerank(const Graph& graph, double convergence_tolerance = tolerance) {
     const int n = static_cast<int>(graph.out_degree.size());
     const double count = static_cast<double>(n);
     std::vector<double> ranks(n, 1.0 / count);
@@ -133,7 +133,7 @@ inline Result sequential_pagerank(const Graph& graph) {
             change += std::abs(next[v] - ranks[v]);
         }
         ranks.swap(next);
-        if (change < tolerance) {
+        if (change < convergence_tolerance) {
             return {std::move(ranks), iteration, change, elapsed_ms(iteration_start), 1};
         }
     }
@@ -173,7 +173,8 @@ struct ThreadWork {
 };
 
 inline Result parallel_pagerank(const Graph& graph, Schedule schedule, int requested,
-                         std::vector<ThreadWork>* stats = nullptr) {
+                         std::vector<ThreadWork>* stats = nullptr,
+                         double convergence_tolerance = tolerance) {
     const int n = static_cast<int>(graph.out_degree.size());
     const double count = static_cast<double>(n);
     std::vector<double> ranks(n, 1.0 / count), next(n), contribution(n);
@@ -274,7 +275,7 @@ inline Result parallel_pagerank(const Graph& graph, Schedule schedule, int reque
             {
                 ranks.swap(next);
                 ++iterations;
-                done = change < tolerance || iterations == iteration_limit;
+                done = change < convergence_tolerance || iterations == iteration_limit;
                 if (done) {
                     iteration_ms = elapsed_ms(iteration_start);
                 } else {
@@ -287,7 +288,7 @@ inline Result parallel_pagerank(const Graph& graph, Schedule schedule, int reque
             }
         }
     }
-    if (change >= tolerance) {
+    if (change >= convergence_tolerance) {
         throw std::runtime_error("Parallel PageRank did not converge.");
     }
     if (stats) {

@@ -94,6 +94,7 @@ struct Options {
     Backend backend;
     int workers;
     int trials;
+    double convergence_tolerance;
 };
 
 int positive_integer(std::string_view text) {
@@ -106,8 +107,9 @@ int positive_integer(std::string_view text) {
 }
 
 Options parse(int argc, char** argv) {
-    if (argc < 5 || argc > 6) {
-        throw std::runtime_error("Usage: graphbench {pr|cc|tc} GRAPH BACKEND WORKERS [TRIALS]");
+    if (argc < 5 || argc > 7) {
+        throw std::runtime_error(
+            "Usage: graphbench {pr|cc|tc} GRAPH BACKEND WORKERS [TRIALS [PR_TOLERANCE]]");
     }
     const std::string_view name = argv[1];
     Kernel kernel;
@@ -132,7 +134,18 @@ Options parse(int argc, char** argv) {
     if (backend.hybrid() && max_threads < 2) {
         throw std::runtime_error("Hybrid modes require two OpenMP threads per rank.");
     }
-    return {kernel, name, argv[2], backend, workers, argc == 6 ? positive_integer(argv[5]) : 16};
+    double convergence_tolerance = tolerance;
+    if (argc == 7) {
+        const std::string_view input = argv[6];
+        const auto [end, error] = std::from_chars(input.data(), input.data() + input.size(),
+                                                  convergence_tolerance);
+        if (kernel != Kernel::pr || error != std::errc{} || end != input.data() + input.size()
+            || !(convergence_tolerance > 0.0 && convergence_tolerance <= 1e-4)) {
+            throw std::runtime_error("PR_TOLERANCE is for PageRank only and must be in (0, 1e-4].");
+        }
+    }
+    return {kernel, name, argv[2], backend, workers,
+            argc >= 6 ? positive_integer(argv[5]) : 16, convergence_tolerance};
 }
 
 struct Input {
@@ -145,7 +158,7 @@ Input load(const Options& options) {
     Graph graph = read_file(options.path);
     if (options.kernel == Kernel::pr) {
         auto outgoing = outgoing_view(graph);
-        auto reference = sequential_pagerank(graph);
+        auto reference = sequential_pagerank(graph, options.convergence_tolerance);
         return {std::move(graph), std::move(outgoing), std::move(reference)};
     }
     if (options.kernel == Kernel::cc) {
@@ -202,10 +215,11 @@ Answer solve_local(const Options& options, const Graph& graph) {
         return triangle_count(graph, parallel, options.workers, variant == Variant::adaptive);
     }
     if (!parallel) {
-        return sequential_pagerank(graph);
+        return sequential_pagerank(graph, options.convergence_tolerance);
     }
     const auto schedule = pagerank_schedule(variant);
-    auto result = parallel_pagerank(graph, schedule, options.workers);
+    auto result = parallel_pagerank(graph, schedule, options.workers, nullptr,
+                                    options.convergence_tolerance);
     if (result.threads != options.workers) {
         throw std::runtime_error("OpenMP did not create the requested team.");
     }
@@ -216,12 +230,12 @@ Answer solve_distributed(const Options& options, const Distribution& dist) {
     const auto variant = options.backend.variant;
     if (options.kernel == Kernel::pr) {
         if (variant == Variant::fused_hybrid) {
-            return mpi_pagerank<true, true>(dist);
+            return mpi_pagerank<true, true>(dist, options.convergence_tolerance);
         }
         if (variant == Variant::fused || variant == Variant::fused_balanced) {
-            return mpi_pagerank<true>(dist);
+            return mpi_pagerank<true>(dist, options.convergence_tolerance);
         }
-        return mpi_pagerank(dist);
+        return mpi_pagerank(dist, options.convergence_tolerance);
     }
     if (options.kernel == Kernel::cc) {
         if (variant == Variant::jump) {

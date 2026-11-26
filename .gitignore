@@ -17,4 +17,6 @@ data/urand_*.txt
 data/gnutella31.txt
 data/grid_256.txt
 data/extended_inputs.csv
+data/gap_*.el
+data/gap_*.txt
 build/
