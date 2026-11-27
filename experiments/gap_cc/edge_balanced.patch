@@ -1,0 +1,96 @@
+--- a/src/cc_sv.cc
++++ b/src/cc_sv.cc
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <cinttypes>
+ #include <iostream>
++#include <omp.h>
+ #include <unordered_map>
+ #include <vector>
+ 
+@@ -43,31 +44,70 @@
+ using namespace std;
+ 
+ 
++// Cut contiguous ranges at roughly equal amounts of CSR work. Include
++// one unit per vertex so isolated vertices still carry scheduling weight.
++vector<NodeID> EdgeBalancedRanges(const Graph &g, int threads) {
++  const NodeID vertices = g.num_nodes();
++  vector<NodeID> bounds(threads + 1, vertices);
++  bounds[0] = 0;
++  if (vertices == 0)
++    return bounds;
++
++  const auto first_neighbor = g.out_neigh(0).begin();
++  const int64_t work = vertices + g.num_edges_directed();
++  for (int t=1; t < threads; t++) {
++    const int64_t target = (work / threads) * t + (work % threads) * t / threads;
++    NodeID lo = bounds[t-1];
++    NodeID hi = vertices;
++    while (lo < hi) {
++      const NodeID mid = lo + (hi-lo) / 2;
++      const int64_t prefix = mid + (g.out_neigh(mid).begin() - first_neighbor);
++      if (prefix < target)
++        lo = mid + 1;
++      else
++        hi = mid;
++    }
++    bounds[t] = lo;
++  }
++  return bounds;
++}
++
++
+ // The hooking condition (comp_u < comp_v) may not coincide with the edge's
+ // direction, so we use a min-max swap such that lower component IDs propagate
+ // independent of the edge's direction.
+ pvector<NodeID> ShiloachVishkin(const Graph &g) {
+   pvector<NodeID> comp(g.num_nodes());
+-  #pragma omp parallel for
+-  for (NodeID n=0; n < g.num_nodes(); n++)
+-    comp[n] = n;
++  vector<NodeID> bounds;
++  #pragma omp parallel
++  {
++    // Build the ranges once using the team that the runtime actually started.
++    #pragma omp single nowait
++    bounds = EdgeBalancedRanges(g, omp_get_num_threads());
++    #pragma omp for
++    for (NodeID n=0; n < g.num_nodes(); n++)
++      comp[n] = n;
++  }
++  const int ranges = static_cast<int>(bounds.size()) - 1;
+   bool change = true;
+   int num_iter = 0;
+   while (change) {
+     change = false;
+     num_iter++;
+-    #pragma omp parallel for schedule(dynamic, 16384)
+-    for (NodeID u=0; u < g.num_nodes(); u++) {
+-      for (NodeID v : g.out_neigh(u)) {
+-        NodeID comp_u = comp[u];
+-        NodeID comp_v = comp[v];
+-        if (comp_u == comp_v) continue;
+-        // Hooking condition so lower component ID wins independent of direction
+-        NodeID high_comp = comp_u > comp_v ? comp_u : comp_v;
+-        NodeID low_comp = comp_u + (comp_v - high_comp);
+-        if (high_comp == comp[high_comp]) {
+-          change = true;
+-          comp[high_comp] = low_comp;
++    #pragma omp parallel for schedule(static, 1)
++    for (int range=0; range < ranges; range++) {
++      for (NodeID u=bounds[range]; u < bounds[range+1]; u++) {
++        for (NodeID v : g.out_neigh(u)) {
++          NodeID comp_u = comp[u];
++          NodeID comp_v = comp[v];
++          if (comp_u == comp_v) continue;
++          // Hooking condition so lower component ID wins independent of direction
++          NodeID high_comp = comp_u > comp_v ? comp_u : comp_v;
++          NodeID low_comp = comp_u + (comp_v - high_comp);
++          if (high_comp == comp[high_comp]) {
++            change = true;
++            comp[high_comp] = low_comp;
++          }
+         }
+       }
+     }

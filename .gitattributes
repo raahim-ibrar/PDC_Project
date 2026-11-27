@@ -2,3 +2,5 @@ cluster/*.sh text eol=lf
 cluster/run-mpi text eol=lf
 scripts/run_tuning.sh text eol=lf
 scripts/run_gap_comparison.sh text eol=lf
+scripts/run_gap_cc_schedule.sh text eol=lf
+experiments/gap_cc/edge_balanced.patch text eol=lf whitespace=-blank-at-eol

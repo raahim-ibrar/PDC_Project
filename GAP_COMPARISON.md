@@ -2,6 +2,8 @@
 
 This comparison runs the authors' unmodified `pr_spmv` (synchronous pull PageRank), `cc_sv` (Shiloach–Vishkin Connected Components), and `tc` (Triangle Counting). It uses [GAP commit 941462c](https://github.com/sbeamer/gapbs/tree/941462c7c42e786e4e006a9211b0576ef78d23f7). These are external baselines. The [optimization study](OPTIMIZATION_STUDY.md) compares the project's own serial, OpenMP, and MPI variants and remains a separate experiment.
 
+The [GAP Connected Components scheduling experiment](GAP_CC_SCHEDULE.md) isolates one change directly in the reference kernel.
+
 ## Method
 
 - GAP's converter generated two Kron and two Urand graphs at scales 14 and 16, with its default degree parameter of 16. The comparison compacts away isolated vertices and preserves all edges. Both programs read the resulting edge list, with a count header added in Noxans's input format. GAP marks the loaded graph undirected with `-s`. The input manifest records original scale, retained vertices, edge counts, removed isolates, and edge-list checksums.
