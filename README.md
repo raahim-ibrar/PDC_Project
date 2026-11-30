@@ -4,13 +4,11 @@ CS-3006, Section B, Paper 5: The GAP Benchmark Suite.
 
 Raahim Ibrar (23i-0612), Talal Shahid (23i-0594), Ibrahim Babar (23i-0040).
 
-Start with the [team project guide](TEAM_CONTEXT.md) for the baseline, our contributions, and the quickest way to build and run the demos.
+We benchmark the paper's unmodified GAP v1.0 code against our direct OpenMP patches for PageRank, Weakly Connected Components, and Triangle Counting. We also implemented the same three problems with MPI and measured them on the same graphs. [GAP v1.0 study](GAP_V1.md) · [Final report](REPORT.md)
 
-The Linux project runs synchronous pull PageRank, Weakly Connected Components and Triangle Counting with serial, OpenMP and MPI backends. The [cluster guide](cluster/README.md) provides the Docker demo, validation and benchmark commands. The [final report](REPORT.md) explains the measurements and their limits.
+Start with the [team project guide](TEAM_CONTEXT.md) for the build, verification, and demo commands. Reviewers can check the report's benchmark tables with `python3 scripts/check_report.py`.
 
-The [syllabus optimization study](OPTIMIZATION_STUDY.md) documents the later controlled comparisons of MPI reductions, CSR preparation, pointer jumping, degree ordering, scheduling, and SIMD.
-
-The [GAP v1.0 baseline study](GAP_V1.md) compares the paper's unmodified `pr`, `cc`, and `tc` against direct OpenMP patches on identical inputs. It also measures the three Noxans MPI solvers on those graphs. The [earlier GAP comparison](GAP_COMPARISON.md) used a different upstream revision.
+The [earlier experiments](OPTIMIZATION_STUDY.md) cover MPI reductions, CSR preparation, pointer jumping, degree ordering, scheduling, and SIMD. The [earlier GAP comparison](GAP_COMPARISON.md) used a different upstream revision.
 
 - **PageRank** compares four OpenMP schedules and two MPI partitioners. Work-balanced ranges use cumulative CSR work `v + offset[v]`.
 - **Connected Components** propagates the minimum vertex ID along undirected edges. Compare full-vector MPI exchange with subscription-based exchange of changed boundary labels. Union-find independently checks the resulting labels.

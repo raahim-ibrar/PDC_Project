@@ -15,8 +15,10 @@ GRAPHS = {"Kron 14": "gap_kron_16384", "Urand 14": "gap_urand_16384",
 KERNELS = {"PageRank": "pr", "Components": "cc", "Triangles": "tc"}
 MPI_MODE = {"pr": "mpi-fused", "cc": "mpi-sparse", "tc": "mpi-adaptive"}
 THREADS = (1, 2, 4, 8)
+SHOWN_THREADS = (4, 8)
 
-rows = list(csv.DictReader(open(ROOT / "results/gap_v1/summary.csv", encoding="utf-8")))
+with (ROOT / "results/gap_v1/summary.csv").open(newline="", encoding="utf-8") as source:
+    rows = list(csv.DictReader(source))
 data = {(r["graph"], r["kernel"], r["mode"], int(r["workers"])): r for r in rows}
 report = (ROOT / "REPORT.md").read_text(encoding="utf-8")
 failures = []
@@ -41,42 +43,53 @@ def mentions(text):
 
 
 # Table 2: GAP -> patched medians and speedups.
+direct_rows = []
 for line in report.splitlines():
     match = re.match(r"\| (Kron|Urand) (\d+) \| (\d) \| (.+→.+) \|$", line)
     if not match:
         continue
     graph, threads = GRAPHS[f"{match[1]} {match[2]}"], int(match[3])
+    direct_rows.append((graph, threads))
     cells = [cell.strip() for cell in match[4].split("|")]
-    for kernel, cell in zip(("pr", "cc", "tc"), cells):
-        stock, patched, speedup = re.match(r"([\d.]+) → ([\d.]+) \(([\d.]+)×\)", cell).groups()
+    check(f"Table 2 {graph} {threads}T column count", len(cells), len(KERNELS))
+    for kernel, cell in zip(KERNELS.values(), cells):
         row = data[(graph, kernel, "patched", threads)]
-        check(f"Table 2 {graph} {kernel} {threads}T", (stock, patched, speedup),
-              (f3(ms(graph, kernel, "stock", threads)), f3(float(row["median_ms"])),
-               f"{float(row['speedup_over_gap']):.2f}"))
+        expected = (f"{f3(ms(graph, kernel, 'stock', threads))} → "
+                    f"{f3(float(row['median_ms']))} ({float(row['speedup_over_gap']):.2f}×)")
+        check(f"Table 2 {graph} {kernel} {threads}T", cell, expected)
+expected_threads = sorted((graph, threads) for graph in GRAPHS.values() for threads in SHOWN_THREADS)
+check("Table 2 rows", sorted(direct_rows), expected_threads)
 
 # Table 3: GAP 4T and MPI 1/2/4 ranks with scaling.
+mpi_rows = []
 for line in report.splitlines():
     match = re.match(r"\| (Kron|Urand) (\d+) \| (PageRank|Components|Triangles) \| ([\d.]+) \| "
                      r"([\d.]+) \| ([\d.]+) \| ([\d.]+) \| ([\d.]+)× / (\d+)% \|", line)
     if not match:
         continue
     graph, kernel = GRAPHS[f"{match[1]} {match[2]}"], KERNELS[match[3]]
+    mpi_rows.append((graph, kernel))
     mode = MPI_MODE[kernel]
     scaling = float(data[(graph, kernel, mode, 4)]["speedup_over_mpi_1"])
     check(f"Table 3 {graph} {kernel}", list(match.groups()[3:]),
           [f3(ms(graph, kernel, "stock", 4))] + [f3(ms(graph, kernel, mode, r)) for r in (1, 2, 4)]
           + [f"{scaling:.2f}", str(round(scaling / 4 * 100))])
+check("Table 3 rows", sorted(mpi_rows),
+      sorted((graph, kernel) for graph in GRAPHS.values() for kernel in KERNELS.values()))
 
 # Table 4: PageRank control.
+control_rows = []
 for line in report.splitlines():
     match = re.match(r"\| (Kron|Urand) (\d+) \| (\d) \| ([\d.]+) \| ([\d.]+) \| ([\d.]+) \|$", line)
     if match:
         graph, threads = GRAPHS[f"{match[1]} {match[2]}"], int(match[3])
+        control_rows.append((graph, threads))
         check(f"Table 4 {graph} {threads}T", list(match.groups()[3:]),
               [f3(ms(graph, "pr", mode, threads)) for mode in ("stock", "equal_vertices", "patched")])
+check("Table 4 rows", sorted(control_rows), expected_threads)
 
 # Counts quoted in the text.
-for name, kernel in (("PageRank", "pr"), ("Components", "cc"), ("Triangles", "tc")):
+for kernel in KERNELS.values():
     cases = [(g, t) for g in GRAPHS.values() for t in THREADS]
     lower = sum(ms(g, kernel, "patched", t) < ms(g, kernel, "stock", t) for g, t in cases)
     both = sum(all(float(data[(g, kernel, "patched", t)][block]) < float(data[(g, kernel, "stock", t)][block])
@@ -105,4 +118,4 @@ check("Configurations", len(rows), 148)
 if failures:
     print("FAILED", *failures, sep="\n")
     sys.exit(1)
-print("All REPORT.md tables and counts match results/gap_v1/summary.csv.")
+print("REPORT.md Tables 2 through 4 and benchmark counts match results/gap_v1/summary.csv.")

@@ -19,7 +19,7 @@ The MPI solvers are our separate implementations of the three graph problems. Ea
 Use a Linux terminal or Ubuntu under WSL with Git, Docker Engine, Docker Compose v2, and Python 3.11 or newer. Run the commands from the repository root. On the project PC, the dedicated cluster runs in the `Noxans-MPI` WSL distro with its existing workspace at `/mnt/d/Noxans-MPI`. The Visual Studio build is available for the original PageRank demo. [Cluster setup](cluster/README.md) · [Visual Studio build](README.md#windows-pagerank-build-and-demo)
 
 ```sh
-git clone --branch syllabus-tuning https://github.com/raahim-ibrar/PDC_Project.git
+git clone --branch main https://github.com/raahim-ibrar/PDC_Project.git
 cd PDC_Project
 docker compose -f cluster/compose.yaml build node1
 docker compose -f cluster/compose.yaml up -d --no-build --pull never --wait

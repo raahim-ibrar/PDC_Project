@@ -22,7 +22,7 @@ GAP supplies graph problems, input families, reference code, and verification ru
 | Noxans OpenMP patch | Work-balanced PageRank and Connected Components and adaptive Triangle Counting. |
 | Noxans MPI | Distributed adjacency, rank-to-rank communication, and separate timing and verification. |
 
-The public repository includes the source patch, the pinned baseline identity, and the trial data. The independent serial solvers serve as references for correctness. [Study and reproduction commands](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/GAP_V1.md)
+The public repository includes the source patch, the pinned baseline identity, and the trial data. The independent serial solvers serve as references for correctness. [Study and reproduction commands](GAP_V1.md)
 
 ## Direct changes to GAP v1.0
 
@@ -52,7 +52,7 @@ TC  choose eligible prefixes -> merge or search -> sum counts
 
 ### Inputs and platform
 
-GAP's converter at [commit 941462c](https://github.com/sbeamer/gapbs/tree/941462c7c42e786e4e006a9211b0576ef78d23f7) generated Kron and Urand at scales 14 and 16. The v1.0 generator gives slightly different edge sets for three of the four graphs, so the inputs come from this later revision while both measured builds are v1.0. Kron has a skewed degree distribution and Urand is more uniform. We reused the checksum-verified edge lists, compacted to remove isolated vertices. Both GAP variants and MPI loaded identical edges.
+GAP's converter at [commit 941462c](https://github.com/sbeamer/gapbs/tree/941462c7c42e786e4e006a9211b0576ef78d23f7) generated Kron and Urand at scales 14 and 16. Kron has a skewed degree distribution and Urand is more uniform. Both GAP v1.0 builds and the MPI solvers loaded identical checksum-verified edge lists compacted to remove isolated vertices.
 
 | Graph | Active vertices | Stored arcs | Components | Triangles |
 | --- | --- | --- | --- | --- |
@@ -69,7 +69,7 @@ An AMD Ryzen 9 6900HX PC with eight physical cores hosted four Ubuntu 24.04 cont
 
 OpenMP uses 1, 2, 4, and 8 threads with fixed-size teams pinned to cores. MPI uses 1, 2, and 4 ranks. Each configuration uses two blocks of eight trials with one discarded warm-up per block. The OpenMP variant order and MPI rank-count order reverse in the second blocks. GAP's timer includes patch setup and excludes graph loading and verification. The matrix contains 148 configurations and 2,368 measured trials.
 
-GAP's original verifier passed for all three kernels, builds, and thread counts, including the PageRank control. The 3-cycle produced one component and one triangle. A skewed fixture with isolates produced six components and two triangles. The timed Connected Components runs were also verified. All MPI trials use independent project verifiers. Component and triangle counts were exact. PageRank used 0.85 damping, a 1,000-iteration cap, and a residual below 1e-4 in both tools. The GAP schedules also matched iteration counts. [Verification data](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/results/gap_v1/verification.csv)
+GAP's original verifier passed for all three kernels, builds, and thread counts, including the PageRank control. The 3-cycle produced one component and one triangle. A skewed fixture with isolates produced six components and two triangles. The timed Connected Components runs were also verified. All MPI trials use independent project verifiers. Component and triangle counts were exact. PageRank used 0.85 damping, a 1,000-iteration cap, and a residual below 1e-4 in both tools. The GAP schedules also matched iteration counts. [Verification data](results/gap_v1/verification.csv)
 
 ## Direct speedups over unmodified GAP
 
@@ -86,7 +86,7 @@ Reported speedup divides the unmodified GAP median by the patched median at the 
 | Urand 16 | 4 | 4.025 → 6.260 (0.64×) | 2.990 → 2.920 (1.02×) | 43.785 → 38.515 (1.14×) |
 | Urand 16 | 8 | 2.550 → 3.310 (0.77×) | 2.035 → 2.115 (0.96×) | 19.050 → 18.570 (1.03×) |
 
-Table 2. Median milliseconds, GAP → patched (speedup). The full 1- to 8-thread comparison and IQRs are in the [summary CSV](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/results/gap_v1/summary.csv). The abstract's PageRank and Components results are two-thread cases, so they appear in the CSV and the [GAP v1.0 study](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/GAP_V1.md) rather than in this table.
+Table 2. Median milliseconds, GAP → patched (speedup). The full 1- to 8-thread comparison and IQRs are in the [summary CSV](results/gap_v1/summary.csv). The two-thread PageRank and Components results quoted in the abstract are also in the [GAP v1.0 study](GAP_V1.md).
 
 ### Repeatability and regressions
 
@@ -96,9 +96,9 @@ Table 2. Median milliseconds, GAP → patched (speedup). The full 1- to 8-thread
 
 **Triangles.** The patched median was lower in 14 of 16 cases, with a lower median in both blocks in 11. The lowest speedup was 0.97× on Kron 14 at 4 threads (16.310 to 16.805 ms).
 
-**Trial variation.** A lower median does not always mean a clear difference. The patched median beat unmodified GAP by more than the larger of the two IQRs in 4 of 16 PageRank cases, 1 of 16 Components cases, and 5 of 16 Triangles cases. All three results in the abstract clear this margin. The PageRank low point is less certain: its patched IQR was 1.955 ms on a 6.260 ms median.
+**Trial variation.** The median gain exceeded the larger of the two interquartile ranges in 4 of 16 PageRank cases, 1 of 16 Components cases, and 5 of 16 Triangles cases. All three headline gains cleared this descriptive threshold.
 
-The stock v1.0 PageRank loop already offers many 64-vertex chunks, so it can keep multiple threads busy even on the smaller graphs. The equal-vertex control was slower than unmodified GAP in 11 of 16 cases, and the patch was slower on all four graphs at 8 threads. Most PageRank regressions therefore come from replacing dynamic chunks with fixed contiguous ranges, not from the edge weighting. Connected Components edge counts estimate scanning work, while the number of successful hooks and convergence rounds can vary with thread ordering. Triangle Counting saves scans on skewed pairs but still pays for prefix preparation and checks on every graph.
+The stock v1.0 PageRank loop already offers many 64-vertex chunks, so it can keep multiple threads busy even on the smaller graphs. Connected Components edge counts estimate scanning work, while the number of successful hooks and convergence rounds can vary with thread ordering. Triangle Counting saves scans on skewed pairs but still pays for prefix preparation and checks on every graph.
 
 ## Distributed implementations with MPI
 
@@ -123,7 +123,7 @@ Table 3. Median ms. T denotes threads and R denotes ranks. The final column meas
 
 ### Timing boundaries
 
-The MPI trials time preparation, partitioning, distribution, computation, and communication and report the slowest rank. GAP starts with a graph loaded into CSR. The two elapsed-time columns therefore capture different setup boundaries. The Components column also compares different algorithms. The MPI solver moves minimum labels one edge per round, while GAP uses Shiloach–Vishkin hooking with path compression. The GAP column gives context rather than a like-for-like baseline. MPI ranks use separate containers on one host, where processor cores, caches, and memory bandwidth are shared.
+The MPI trials time preparation, partitioning, distribution, computation, and communication and report the slowest rank. GAP starts with a graph loaded into CSR. The two elapsed-time columns therefore capture different setup boundaries. The Connected Components comparison also spans two algorithms. MPI propagates minimum labels across edges, while GAP hooks and compresses roots with Shiloach–Vishkin. MPI ranks use separate containers on one host, where processor cores, caches, and memory bandwidth are shared.
 
 Four ranks lowered the median relative to one rank in 6 of 12 cases. Each PageRank round exchanges contributions, and Connected Components needs label exchanges until convergence. Triangle Counting trades communication for access to remote adjacency rows. These costs matter when the graph is small or the local work is uneven.
 
@@ -144,17 +144,19 @@ Four ranks lowered the median relative to one rank in 6 of 12 cases. Each PageRa
 
 Table 4. Median milliseconds. The equal-vertex case uses the patch's OpenMP team structure and divides the pull loop by vertex counts.
 
-Edge-balanced range assignment lowered the median compared with equal vertices in 14 of 16 cases. The comparison with unmodified GAP also captures the effect of reducing the number of parallel regions and replacing dynamic chunk assignment.
+Edge-balanced range assignment lowered the median compared with equal vertices in 14 of 16 cases. The equal-vertex control was slower than unmodified GAP in 11 of 16 cases. At eight threads both changed variants were slower on all four graphs. Their comparisons with stock GAP combine two effects, using fixed ranges and using one OpenMP team for both loops. The comparison between the two variants isolates the effect of edge weighting within that shared structure.
 
 On Kron 16, scaling within the patched code from 1 to 8 threads gave PageRank 5.23× (65%), Components 4.19× (52%), Triangles 6.56× (82%). The percentages divide scaling speedup by 8.
 
 ### Limitations
 
-These experiments use smaller synthetic graphs and a single physical machine. PageRank's graph compaction removes dangling vertices. GAP's timed PageRank and Components calls include their original progress output. The Connected Components patch retains upstream unsynchronized parent and convergence accesses. The observed valid outputs on these test graphs do not establish race freedom. The MPI design does not reduce per-rank memory. Rank 0 reads and prepares the whole graph before distributing it, and every rank keeps vertex-length arrays for PageRank contributions and component labels. Graphs larger than one machine's memory would need distributed input and partitioned vertex state.
+These experiments use smaller synthetic graphs and a single physical machine. PageRank's graph compaction removes dangling vertices. GAP's timed PageRank and Components calls include their original progress output. The Connected Components patch retains upstream unsynchronized parent and convergence accesses. The correctness checks cover the outputs on the tested graphs.
+
+MPI distributes adjacency rows after rank 0 loads and prepares the full graph. The initial graph must fit in rank 0's memory. PageRank contributions and Connected Components labels also use vertex-length arrays on every rank.
 
 ### Conclusion
 
-The direct comparisons use the paper's release as the denominator for OpenMP speedup. The MPI experiments measure the performance of distributing the same graph workloads. The recorded medians, trial blocks, and verifiers support the improvements and regressions reported for this configuration. [Raw measured trials](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/results/gap_v1/trials.csv)
+The direct comparisons use the paper's release as the denominator for OpenMP speedup. The MPI experiments measure the performance of distributing the same graph workloads. The recorded medians, trial blocks, and verifiers support the improvements and regressions reported for this configuration. [Raw measured trials](results/gap_v1/trials.csv)
 
 ## References and reproduction
 
@@ -162,7 +164,7 @@ The direct comparisons use the paper's release as the denominator for OpenMP spe
 
 1. Scott Beamer, Krste Asanović, and David A. Patterson. [The GAP Benchmark Suite](https://arxiv.org/abs/1508.03619), arXiv:1508.03619, version 4.
 
-2. GAP Benchmark Suite authors, [GAP v1.0 reference code](https://github.com/sbeamer/gapbs/commit/e767504cd438e4e9fb53adc892af5d156556df22). The Noxans [patch](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/experiments/gap_v1/kernels.patch) includes separate [license attribution](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/experiments/gap_v1/LICENSE-GAP).
+2. GAP Benchmark Suite authors, [GAP v1.0 reference code](https://github.com/sbeamer/gapbs/commit/e767504cd438e4e9fb53adc892af5d156556df22). The Noxans [patch](experiments/gap_v1/kernels.patch) includes separate [license attribution](experiments/gap_v1/LICENSE-GAP).
 
 3. Jiawen Sun, Hans Vandierendonck, and Dimitrios S. Nikolopoulos. [VEBO: A Vertex- and Edge-Balanced Ordering Heuristic](https://arxiv.org/abs/1806.06576).
 
@@ -170,7 +172,7 @@ The direct comparisons use the paper's release as the denominator for OpenMP spe
 
 ### Reproduce the experiment
 
-Follow the [GAP v1.0 guide](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/GAP_V1.md) for the source archive, graph generation, compiler flags, and full run. In the existing project workspace, the commands below use the pinned archive and verified inputs on the project's four-container cluster.
+Follow the [GAP v1.0 guide](GAP_V1.md) for the source archive, graph generation, compiler flags, and full run. In the existing project workspace, the commands below use the pinned archive and verified inputs on the project's four-container cluster.
 
 ```sh
 sh scripts/run_gap_v1.sh gap-v1-source.tar.gz --verify-only
@@ -178,7 +180,7 @@ sh scripts/run_gap_v1.sh gap-v1-source.tar.gz \
   --results results/gap_v1_reproduction
 ```
 
-The benchmark saves graph hashes, the verification results, each measured trial, and a summary of medians, IQRs, per-block medians, and speedup. [Input manifest](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/results/gap_v1/inputs.csv) · [Summary](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/results/gap_v1/summary.csv)
+The benchmark saves graph hashes, the verification results, each measured trial, and a summary of medians, IQRs, per-block medians, and speedup. [Input manifest](results/gap_v1/inputs.csv) · [Summary](results/gap_v1/summary.csv)
 
 ### AI assistance
 
