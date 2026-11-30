@@ -1,5 +1,7 @@
 # Comparison with the official GAP reference
 
+This earlier comparison used a later GAP revision. The [final baseline study](GAP_V1.md) uses the authors' v1.0 release cited by the paper.
+
 This comparison runs the authors' unmodified `pr_spmv` (synchronous pull PageRank), `cc_sv` (Shiloach–Vishkin Connected Components), and `tc` (Triangle Counting). It uses [GAP commit 941462c](https://github.com/sbeamer/gapbs/tree/941462c7c42e786e4e006a9211b0576ef78d23f7). These are external baselines. The [optimization study](OPTIMIZATION_STUDY.md) compares the project's own serial, OpenMP, and MPI variants and remains a separate experiment.
 
 The [GAP Connected Components scheduling experiment](GAP_CC_SCHEDULE.md) isolates one change directly in the reference kernel.

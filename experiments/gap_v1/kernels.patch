@@ -1,0 +1,222 @@
+--- /dev/null
++++ b/src/edge_ranges.h
+@@ -0,0 +1,45 @@
++#ifndef GAP_EDGE_RANGES_H_
++#define GAP_EDGE_RANGES_H_
++
++#include <cstdint>
++#include <vector>
++#include "benchmark.h"
++
++// Each row contributes one unit for the vertex and one per incident arc.
++// The CSR row addresses already provide the cumulative arc count.
++template <typename RowStart>
++std::vector<NodeID> EdgeBalancedRanges(const Graph &g, int threads,
++                                      RowStart row_start) {
++  const NodeID vertices = g.num_nodes();
++  std::vector<NodeID> bounds(threads + 1, vertices);
++  bounds[0] = 0;
++  if (vertices == 0)
++    return bounds;
++
++#ifndef GAP_EQUAL_VERTEX_RANGES
++  const auto first_neighbor = row_start(NodeID{0});
++  const int64_t work = vertices + g.num_edges_directed();
++#endif
++  for (int thread = 1; thread < threads; ++thread) {
++#ifdef GAP_EQUAL_VERTEX_RANGES
++    bounds[thread] = static_cast<int64_t>(vertices) * thread / threads;
++#else
++    const int64_t target = (work / threads) * thread +
++                           (work % threads) * thread / threads;
++    NodeID lo = bounds[thread - 1];
++    NodeID hi = vertices;
++    while (lo < hi) {
++      const NodeID mid = lo + (hi - lo) / 2;
++      const int64_t offset = mid == 0 ? 0 : row_start(mid) - first_neighbor;
++      if (mid + offset < target)
++        lo = mid + 1;
++      else
++        hi = mid;
++    }
++    bounds[thread] = lo;
++#endif
++  }
++  return bounds;
++}
++
++#endif  // GAP_EDGE_RANGES_H_
+--- a/src/pr.cc
++++ b/src/pr.cc
+@@ -10,6 +10,8 @@
+ #include "command_line.h"
+ #include "graph.h"
+ #include "pvector.h"
++#include "edge_ranges.h"
++#include <omp.h>
+ 
+ 
+ /*
+@@ -37,19 +39,33 @@
+   const ScoreT base_score = (1.0f - kDamp) / g.num_nodes();
+   pvector<ScoreT> scores(g.num_nodes(), init_score);
+   pvector<ScoreT> outgoing_contrib(g.num_nodes());
++  vector<NodeID> bounds;
+   for (int iter=0; iter < max_iters; iter++) {
+     double error = 0;
+-    #pragma omp parallel for
+-    for (NodeID n=0; n < g.num_nodes(); n++)
+-      outgoing_contrib[n] = scores[n] / g.out_degree(n);
+-    #pragma omp parallel for reduction(+ : error) schedule(dynamic, 64)
+-    for (NodeID u=0; u < g.num_nodes(); u++) {
+-      ScoreT incoming_total = 0;
+-      for (NodeID v : g.in_neigh(u))
+-        incoming_total += outgoing_contrib[v];
+-      ScoreT old_score = scores[u];
+-      scores[u] = base_score + kDamp * incoming_total;
+-      error += fabs(scores[u] - old_score);
++    #pragma omp parallel reduction(+ : error)
++    {
++      if (iter == 0) {
++        #pragma omp single nowait
++        bounds = EdgeBalancedRanges(g, omp_get_num_threads(), [&](NodeID u) {
++          return g.in_neigh(u).begin();
++        });
++      }
++      #pragma omp for
++      for (NodeID n=0; n < g.num_nodes(); n++)
++        outgoing_contrib[n] = scores[n] / g.out_degree(n);
++      // This loop's barrier also publishes the ranges.
++      const int ranges = static_cast<int>(bounds.size()) - 1;
++      #pragma omp for schedule(static, 1)
++      for (int range=0; range < ranges; range++) {
++        for (NodeID u=bounds[range]; u < bounds[range+1]; u++) {
++          ScoreT incoming_total = 0;
++          for (NodeID v : g.in_neigh(u))
++            incoming_total += outgoing_contrib[v];
++          ScoreT old_score = scores[u];
++          scores[u] = base_score + kDamp * incoming_total;
++          error += fabs(scores[u] - old_score);
++        }
++      }
+     }
+     printf(" %2d    %lf\n", iter, error);
+     if (error < epsilon)
+--- a/src/cc.cc
++++ b/src/cc.cc
+@@ -13,6 +13,8 @@
+ #include "command_line.h"
+ #include "graph.h"
+ #include "pvector.h"
++#include "edge_ranges.h"
++#include <omp.h>
+ #include "timer.h"
+ 
+ 
+@@ -39,22 +41,33 @@
+ 
+ pvector<NodeID> ShiloachVishkin(const Graph &g) {
+   pvector<NodeID> comp(g.num_nodes());
+-  #pragma omp parallel for
+-  for (NodeID n=0; n < g.num_nodes(); n++)
+-    comp[n] = n;
++  vector<NodeID> bounds;
++  #pragma omp parallel
++  {
++    #pragma omp single nowait
++    bounds = EdgeBalancedRanges(g, omp_get_num_threads(), [&](NodeID u) {
++      return g.out_neigh(u).begin();
++    });
++    #pragma omp for
++    for (NodeID n=0; n < g.num_nodes(); n++)
++      comp[n] = n;
++  }
++  const int ranges = static_cast<int>(bounds.size()) - 1;
+   bool change = true;
+   int num_iter = 0;
+   while (change) {
+     change = false;
+     num_iter++;
+-    #pragma omp parallel for
+-    for (NodeID u=0; u < g.num_nodes(); u++) {
+-      NodeID comp_u = comp[u];
+-      for (NodeID v : g.out_neigh(u)) {
+-        NodeID comp_v = comp[v];
+-        if ((comp_u < comp_v) && (comp_v == comp[comp_v])) {
+-          change = true;
+-          comp[comp_v] = comp_u;
++    #pragma omp parallel for schedule(static, 1)
++    for (int range=0; range < ranges; range++) {
++      for (NodeID u=bounds[range]; u < bounds[range+1]; u++) {
++        NodeID comp_u = comp[u];
++        for (NodeID v : g.out_neigh(u)) {
++          NodeID comp_v = comp[v];
++          if ((comp_u < comp_v) && (comp_v == comp[comp_v])) {
++            change = true;
++            comp[comp_v] = comp_u;
++          }
+         }
+       }
+     }
+--- a/src/tc.cc
++++ b/src/tc.cc
+@@ -44,14 +44,55 @@
+ 
+ using namespace std;
+ 
++// Search only the eligible prefixes. Advancing the larger row's cursor
++// avoids repeating work when the targets are already sorted.
++size_t SearchShorterRow(const NodeID *short_row, const NodeID *short_end,
++                        const NodeID *long_row, const NodeID *long_end) {
++  size_t matches = 0;
++  for (; short_row != short_end; ++short_row) {
++    long_row = lower_bound(long_row, long_end, *short_row);
++    if (long_row == long_end)
++      break;
++    if (*long_row == *short_row) {
++      ++matches;
++      ++long_row;
++    }
++  }
++  return matches;
++}
++
+ size_t OrderedCount(const Graph &g) {
++  constexpr int64_t kSkewRatio = 8;
++  pvector<NodeID> lower_degree(g.num_nodes());
++  #pragma omp parallel for schedule(static)
++  for (NodeID u=0; u < g.num_nodes(); ++u) {
++    auto row = g.out_neigh(u);
++    lower_degree[u] = lower_bound(row.begin(), row.end(), u) - row.begin();
++  }
+   size_t total = 0;
+   #pragma omp parallel for reduction(+ : total) schedule(dynamic, 64)
+   for (NodeID u=0; u < g.num_nodes(); u++) {
+-    for (NodeID v : g.out_neigh(u)) {
+-      if (v > u)
+-        break;
+-      auto it = g.out_neigh(u).begin();
++    const auto u_begin = g.out_neigh(u).begin();
++    const auto u_end = u_begin + lower_degree[u];
++    for (auto v_it = u_begin; v_it != u_end; ++v_it) {
++      const NodeID v = *v_it;
++      const auto v_begin = g.out_neigh(v).begin();
++      const auto v_end = v_begin + lower_degree[v];
++      // v's position gives the number of entries in u's row below v.
++      const int64_t u_count = v_it - u_begin;
++      const int64_t v_count = v_end - v_begin;
++      if (u_count == 0 || v_count == 0)
++        continue;
++      if (u_count >= kSkewRatio * v_count) {
++        total += SearchShorterRow(v_begin, v_end, u_begin, v_it);
++        continue;
++      }
++      if (v_count >= kSkewRatio * u_count) {
++        total += SearchShorterRow(u_begin, v_it, v_begin, v_end);
++        continue;
++      }
++
++      auto it = u_begin;
+       for (NodeID w : g.out_neigh(v)) {
+         if (w > v)
+           break;

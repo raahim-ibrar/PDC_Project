@@ -5,6 +5,7 @@ This CS-3006 project implements synchronous PageRank, Weakly Connected Component
 - Follow the [cluster guide](cluster/README.md) for Docker setup and commands. On the project PC, use the dedicated `Noxans-MPI` distro at `D:\Noxans-MPI`. The regular Docker Desktop engine is used by other projects.
 - Keep adjacency rows distributed across MPI ranks. PageRank exchanges contributions, components exchange labels, and triangle counting exchanges requested forward rows. Preserve the full-label CC baseline and the merge-only TC baselines alongside the optimized variants. Include graph conversion, distribution and solver work in the trial timer. Verify results outside it.
 - Run `python3 scripts/benchmark_cluster.py --verify-only` after changing any kernel or the Docker setup. Run the full matrix before updating result claims.
+- Use [GAP v1.0](GAP_V1.md) as the final performance baseline. Build the stock and patched GAP kernels from the same release. Keep the independent serial solvers for validation and the MPI solvers for the distributed experiment. Preserve archived results from the earlier GAP revision.
 
 ## Build and run
 

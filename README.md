@@ -8,7 +8,7 @@ The Linux project runs synchronous pull PageRank, Weakly Connected Components an
 
 The [syllabus optimization study](OPTIMIZATION_STUDY.md) documents the later controlled comparisons of MPI reductions, CSR preparation, pointer jumping, degree ordering, scheduling, and SIMD.
 
-The [official GAP comparison](GAP_COMPARISON.md) compares Noxans with GAP's `pr_spmv`, `cc_sv`, and `tc` executables on the same GAP-generated graphs.
+The [GAP v1.0 baseline study](GAP_V1.md) compares the paper's unmodified `pr`, `cc`, and `tc` against direct OpenMP patches on identical inputs. It also measures the three Noxans MPI solvers on those graphs. The [earlier GAP comparison](GAP_COMPARISON.md) used a different upstream revision.
 
 - **PageRank** compares four OpenMP schedules and two MPI partitioners. Work-balanced ranges use cumulative CSR work `v + offset[v]`.
 - **Connected Components** propagates the minimum vertex ID along undirected edges. Compare full-vector MPI exchange with subscription-based exchange of changed boundary labels. Union-find independently checks the resulting labels.
@@ -46,7 +46,7 @@ The generator uses only Python's standard library and creates six graphs. Scale 
 
 ## Attribution
 
-The GAP Benchmark Suite (Beamer, Asanović and Patterson, 2017) and its legacy `pr_spmv.cc` informed the synchronous pull baseline and dynamic chunk size. The implementation here is written separately. The independent push verifier applies our normalized dangling rule. VEBO is related work on balancing vertices and edges. OpenAI Codex assisted with proposal drafting, implementation, validation and preparing the report and slides.
+The GAP Benchmark Suite (Beamer, Asanović and Patterson, 2017) provides the official v1.0 baseline and the source for the direct OpenMP patches under `experiments/gap_v1/`. GAP's legacy `pr_spmv.cc` informed the separately written Noxans PageRank implementation. The independent push verifier applies our normalized dangling rule. VEBO is related work on balancing vertices and edges. OpenAI Codex assisted with proposal drafting, implementation, validation and preparing the report and slides.
 
 - [GAP paper](https://arxiv.org/abs/1508.03619)
 - [GAP repository](https://github.com/sbeamer/gapbs)
