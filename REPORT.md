@@ -52,7 +52,7 @@ TC  choose eligible prefixes -> merge or search -> sum counts
 
 ### Inputs and platform
 
-GAP's generator provided Kron and Urand at scales 14 and 16. Kron has a skewed degree distribution and Urand is more uniform. We reused the checksum-verified edge lists, compacted to remove isolated vertices. Both GAP variants and MPI loaded identical edges.
+GAP's converter at [commit 941462c](https://github.com/sbeamer/gapbs/tree/941462c7c42e786e4e006a9211b0576ef78d23f7) generated Kron and Urand at scales 14 and 16. The v1.0 generator gives slightly different edge sets for three of the four graphs, so the inputs come from this later revision while both measured builds are v1.0. Kron has a skewed degree distribution and Urand is more uniform. We reused the checksum-verified edge lists, compacted to remove isolated vertices. Both GAP variants and MPI loaded identical edges.
 
 | Graph | Active vertices | Stored arcs | Components | Triangles |
 | --- | --- | --- | --- | --- |
@@ -86,7 +86,7 @@ Reported speedup divides the unmodified GAP median by the patched median at the 
 | Urand 16 | 4 | 4.025 → 6.260 (0.64×) | 2.990 → 2.920 (1.02×) | 43.785 → 38.515 (1.14×) |
 | Urand 16 | 8 | 2.550 → 3.310 (0.77×) | 2.035 → 2.115 (0.96×) | 19.050 → 18.570 (1.03×) |
 
-Table 2. Median milliseconds, GAP → patched (speedup). The full 1- to 8-thread comparison and IQRs are in the [summary CSV](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/results/gap_v1/summary.csv).
+Table 2. Median milliseconds, GAP → patched (speedup). The full 1- to 8-thread comparison and IQRs are in the [summary CSV](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/results/gap_v1/summary.csv). The abstract's PageRank and Components results are two-thread cases, so they appear in the CSV and the [GAP v1.0 study](https://github.com/raahim-ibrar/PDC_Project/blob/syllabus-tuning/GAP_V1.md) rather than in this table.
 
 ### Repeatability and regressions
 
@@ -96,7 +96,9 @@ Table 2. Median milliseconds, GAP → patched (speedup). The full 1- to 8-thread
 
 **Triangles.** The patched median was lower in 14 of 16 cases, with a lower median in both blocks in 11. The lowest speedup was 0.97× on Kron 14 at 4 threads (16.310 to 16.805 ms).
 
-The stock v1.0 PageRank loop already offers many 64-vertex chunks, so it can keep multiple threads busy even on the smaller graphs. Connected Components edge counts estimate scanning work, while the number of successful hooks and convergence rounds can vary with thread ordering. Triangle Counting saves scans on skewed pairs but still pays for prefix preparation and checks on every graph.
+**Trial variation.** A lower median does not always mean a clear difference. The patched median beat unmodified GAP by more than the larger of the two IQRs in 4 of 16 PageRank cases, 1 of 16 Components cases, and 5 of 16 Triangles cases. All three results in the abstract clear this margin. The PageRank low point is less certain: its patched IQR was 1.955 ms on a 6.260 ms median.
+
+The stock v1.0 PageRank loop already offers many 64-vertex chunks, so it can keep multiple threads busy even on the smaller graphs. The equal-vertex control was slower than unmodified GAP in 11 of 16 cases, and the patch was slower on all four graphs at 8 threads. Most PageRank regressions therefore come from replacing dynamic chunks with fixed contiguous ranges, not from the edge weighting. Connected Components edge counts estimate scanning work, while the number of successful hooks and convergence rounds can vary with thread ordering. Triangle Counting saves scans on skewed pairs but still pays for prefix preparation and checks on every graph.
 
 ## Distributed implementations with MPI
 
@@ -121,7 +123,7 @@ Table 3. Median ms. T denotes threads and R denotes ranks. The final column meas
 
 ### Timing boundaries
 
-The MPI trials time preparation, partitioning, distribution, computation, and communication and report the slowest rank. GAP starts with a graph loaded into CSR. The two elapsed-time columns therefore capture different setup boundaries. MPI ranks use separate containers on one host, where processor cores, caches, and memory bandwidth are shared.
+The MPI trials time preparation, partitioning, distribution, computation, and communication and report the slowest rank. GAP starts with a graph loaded into CSR. The two elapsed-time columns therefore capture different setup boundaries. The Components column also compares different algorithms. The MPI solver moves minimum labels one edge per round, while GAP uses Shiloach–Vishkin hooking with path compression. The GAP column gives context rather than a like-for-like baseline. MPI ranks use separate containers on one host, where processor cores, caches, and memory bandwidth are shared.
 
 Four ranks lowered the median relative to one rank in 6 of 12 cases. Each PageRank round exchanges contributions, and Connected Components needs label exchanges until convergence. Triangle Counting trades communication for access to remote adjacency rows. These costs matter when the graph is small or the local work is uneven.
 
@@ -148,7 +150,7 @@ On Kron 16, scaling within the patched code from 1 to 8 threads gave PageRank 5.
 
 ### Limitations
 
-These experiments use smaller synthetic graphs and a single physical machine. PageRank's graph compaction removes dangling vertices. GAP's timed PageRank and Components calls include their original progress output. The Connected Components patch retains upstream unsynchronized parent and convergence accesses. The observed valid outputs on these test graphs do not establish race freedom.
+These experiments use smaller synthetic graphs and a single physical machine. PageRank's graph compaction removes dangling vertices. GAP's timed PageRank and Components calls include their original progress output. The Connected Components patch retains upstream unsynchronized parent and convergence accesses. The observed valid outputs on these test graphs do not establish race freedom. The MPI design does not reduce per-rank memory. Rank 0 reads and prepares the whole graph before distributing it, and every rank keeps vertex-length arrays for PageRank contributions and component labels. Graphs larger than one machine's memory would need distributed input and partitioned vertex state.
 
 ### Conclusion
 
