@@ -4,6 +4,8 @@ CS-3006, Section B, Paper 5: The GAP Benchmark Suite.
 
 Raahim Ibrar (23i-0612), Talal Shahid (23i-0594), Ibrahim Babar (23i-0040).
 
+Start with the [team project guide](TEAM_CONTEXT.md) for the baseline, our contributions, and the quickest way to build and run the demos.
+
 The Linux project runs synchronous pull PageRank, Weakly Connected Components and Triangle Counting with serial, OpenMP and MPI backends. The [cluster guide](cluster/README.md) provides the Docker demo, validation and benchmark commands. The [final report](REPORT.md) explains the measurements and their limits.
 
 The [syllabus optimization study](OPTIMIZATION_STUDY.md) documents the later controlled comparisons of MPI reductions, CSR preparation, pointer jumping, degree ordering, scheduling, and SIMD.
