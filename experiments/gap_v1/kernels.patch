@@ -1,6 +1,6 @@
 --- /dev/null
 +++ b/src/edge_ranges.h
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,47 @@
 +#ifndef GAP_EDGE_RANGES_H_
 +#define GAP_EDGE_RANGES_H_
 +
@@ -8,8 +8,8 @@
 +#include <vector>
 +#include "benchmark.h"
 +
-+// Each row contributes one unit for the vertex and one per incident arc.
-+// The CSR row addresses already provide the cumulative arc count.
++// A boundary at vertex v has work v + CSR_offset[v] before it.
++// CSR row addresses give us the offsets without an extra scan.
 +template <typename RowStart>
 +std::vector<NodeID> EdgeBalancedRanges(const Graph &g, int threads,
 +                                      RowStart row_start) {
@@ -25,12 +25,14 @@
 +#endif
 +  for (int thread = 1; thread < threads; ++thread) {
 +#ifdef GAP_EQUAL_VERTEX_RANGES
++    // The PageRank control uses the same loop layout with equal vertex counts.
 +    bounds[thread] = static_cast<int64_t>(vertices) * thread / threads;
 +#else
 +    const int64_t target = (work / threads) * thread +
 +                           (work % threads) * thread / threads;
 +    NodeID lo = bounds[thread - 1];
 +    NodeID hi = vertices;
++    // Find the first boundary with at least this thread's target prefix work.
 +    while (lo < hi) {
 +      const NodeID mid = lo + (hi - lo) / 2;
 +      const int64_t offset = mid == 0 ? 0 : row_start(mid) - first_neighbor;
@@ -57,7 +59,7 @@
  
  
  /*
-@@ -37,19 +39,33 @@
+@@ -37,19 +39,35 @@
    const ScoreT base_score = (1.0f - kDamp) / g.num_nodes();
    pvector<ScoreT> scores(g.num_nodes(), init_score);
    pvector<ScoreT> outgoing_contrib(g.num_nodes());
@@ -78,6 +80,7 @@
 +    #pragma omp parallel reduction(+ : error)
 +    {
 +      if (iter == 0) {
++        // Build the pull ranges once with the actual OpenMP team size.
 +        #pragma omp single nowait
 +        bounds = EdgeBalancedRanges(g, omp_get_num_threads(), [&](NodeID u) {
 +          return g.in_neigh(u).begin();
@@ -86,7 +89,8 @@
 +      #pragma omp for
 +      for (NodeID n=0; n < g.num_nodes(); n++)
 +        outgoing_contrib[n] = scores[n] / g.out_degree(n);
-+      // This loop's barrier also publishes the ranges.
++      // The implicit barrier publishes both the ranges and the contributions
++      // from the old scores before the pull updates can begin.
 +      const int ranges = static_cast<int>(bounds.size()) - 1;
 +      #pragma omp for schedule(static, 1)
 +      for (int range=0; range < ranges; range++) {
@@ -113,7 +117,7 @@
  #include "timer.h"
  
  
-@@ -39,22 +41,33 @@
+@@ -39,22 +41,36 @@
  
  pvector<NodeID> ShiloachVishkin(const Graph &g) {
    pvector<NodeID> comp(g.num_nodes());
@@ -123,6 +127,7 @@
 +  vector<NodeID> bounds;
 +  #pragma omp parallel
 +  {
++    // Count outgoing arcs because the hooking loop scans those rows.
 +    #pragma omp single nowait
 +    bounds = EdgeBalancedRanges(g, omp_get_num_threads(), [&](NodeID u) {
 +      return g.out_neigh(u).begin();
@@ -145,6 +150,8 @@
 -        if ((comp_u < comp_v) && (comp_v == comp[comp_v])) {
 -          change = true;
 -          comp[comp_v] = comp_u;
++    // Reuse the same work ranges each round. GAP's parent updates and
++    // following path-compression phase are the same as in the original.
 +    #pragma omp parallel for schedule(static, 1)
 +    for (int range=0; range < ranges; range++) {
 +      for (NodeID u=bounds[range]; u < bounds[range+1]; u++) {
@@ -160,7 +167,7 @@
      }
 --- a/src/tc.cc
 +++ b/src/tc.cc
-@@ -44,14 +44,55 @@
+@@ -44,14 +44,58 @@
  
  using namespace std;
  
@@ -183,6 +190,8 @@
 +
  size_t OrderedCount(const Graph &g) {
 +  constexpr int64_t kSkewRatio = 8;
++  // For a triangle u > v > w, only neighbors below v can be w.
++  // Cache the size of each row's prefix of lower IDs.
 +  pvector<NodeID> lower_degree(g.num_nodes());
 +  #pragma omp parallel for schedule(static)
 +  for (NodeID u=0; u < g.num_nodes(); ++u) {
@@ -216,6 +225,7 @@
 +        continue;
 +      }
 +
++      // Use the original linear scan for similar lengths.
 +      auto it = u_begin;
        for (NodeID w : g.out_neigh(v)) {
          if (w > v)

@@ -150,11 +150,12 @@ Options parse(int argc, char** argv) {
 
 struct Input {
     Graph graph;
-    Graph outgoing;
+    Graph outgoing_for_verification;
     Answer reference;
 };
 
-Input load(const Options& options) {
+// Load the graph and compute an independent reference before timing any trial.
+Input load_input_and_reference(const Options& options) {
     Graph graph = read_file(options.path);
     if (options.kernel == Kernel::pr) {
         auto outgoing = outgoing_view(graph);
@@ -172,7 +173,8 @@ Input load(const Options& options) {
     return {std::move(graph), {}, count};
 }
 
-const Graph& prepare(const Options& options, const Graph& input, Graph& converted) {
+// Prepare the row layout the selected kernel needs for this trial.
+const Graph& prepare_graph(const Options& options, const Graph& input, Graph& converted) {
     if (options.kernel == Kernel::pr) {
         return input;
     }
@@ -260,7 +262,7 @@ Measurement run_local_trial(const Options& options, const Graph& input) {
     Measurement result;
     const auto start = Clock::now();
     Graph converted;
-    result.answer = solve_local(options, prepare(options, input, converted));
+    result.answer = solve_local(options, prepare_graph(options, input, converted));
     result.total_ms = elapsed_ms(start);
     return result;
 }
@@ -275,10 +277,11 @@ Measurement run_mpi_trial(const Options& options, const Graph& input, int rank) 
     MPI_Barrier(MPI_COMM_WORLD);
     const double start = MPI_Wtime();
     Graph converted;
-    const auto& graph = rank == 0 ? prepare(options, input, converted) : input;
+    const auto& graph = rank == 0 ? prepare_graph(options, input, converted) : input;
     const auto dist = distribute(graph, rank, options.workers, balanced, pagerank);
     result.answer = solve_distributed(options, dist);
     const double local_ms = (MPI_Wtime() - start) * 1000.0;
+    // The slowest rank determines when the distributed trial is finished.
     MPI_Reduce(&local_ms, &result.total_ms, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
 
     // These diagnostic reductions are outside the measured time.
@@ -305,7 +308,8 @@ void verify_and_print(const Options& options, const Input& input, const Measurem
     std::uint64_t count = 0;
     if (options.kernel == Kernel::pr) {
         const auto& page = std::get<Result>(answer);
-        residual = verify(input.outgoing, page, std::get<Result>(input.reference).ranks);
+        residual = verify(input.outgoing_for_verification, page,
+                          std::get<Result>(input.reference).ranks);
         iterations = page.iterations;
     } else if (options.kernel == Kernel::cc) {
         const auto& components = std::get<Components>(answer);
@@ -331,7 +335,8 @@ void verify_and_print(const Options& options, const Input& input, const Measurem
 }
 
 void benchmark(const Options& options, bool distributed, int rank) {
-    const auto input = rank == 0 ? load(options) : Input{};
+    // Rank 0 keeps the reference and verifies the result gathered by the solver.
+    const auto input = rank == 0 ? load_input_and_reference(options) : Input{};
     if (rank == 0) {
         std::cout << std::setprecision(12)
                   << "kernel,backend,workers,vertices,input_csr_edges,trial,total_ms,iterations,"

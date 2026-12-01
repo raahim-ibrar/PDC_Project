@@ -6,6 +6,8 @@
 
 namespace noxans {
 
+// The rows hold incoming, outgoing, or forward neighbors depending on how
+// the caller prepared the graph. This view borrows a row from the CSR array.
 inline std::span<const int> neighbors(const Graph& graph, int vertex) {
     return std::span<const int>(graph.source).subspan(
         graph.offset[vertex], graph.offset[vertex + 1] - graph.offset[vertex]);
@@ -35,16 +37,17 @@ template <typename Emit>
 void merge_neighbors(std::span<const int> incoming, std::span<const int> outgoing,
                      int vertex, Emit emit) {
     // Both rows are sorted. An edge in both directions contributes one neighbor.
-    std::size_t a = 0;
-    std::size_t b = 0;
-    while (a < incoming.size() || b < outgoing.size()) {
+    std::size_t in_index = 0;
+    std::size_t out_index = 0;
+    while (in_index < incoming.size() || out_index < outgoing.size()) {
         int neighbor;
-        if (b == outgoing.size() || (a < incoming.size() && incoming[a] < outgoing[b])) {
-            neighbor = incoming[a++];
+        if (out_index == outgoing.size() ||
+            (in_index < incoming.size() && incoming[in_index] < outgoing[out_index])) {
+            neighbor = incoming[in_index++];
         } else {
-            neighbor = outgoing[b++];
-            if (a < incoming.size() && incoming[a] == neighbor) {
-                ++a;
+            neighbor = outgoing[out_index++];
+            if (in_index < incoming.size() && incoming[in_index] == neighbor) {
+                ++in_index;
             }
         }
         if (neighbor != vertex) {
@@ -76,7 +79,7 @@ inline Graph merge_undirected_rows(const Graph& graph, int workers) {
 
 inline Graph oriented_rows(const Graph& graph, bool degree_order, int workers) {
     const int n = static_cast<int>(graph.out_degree.size());
-    // Renumber vertices in the chosen order, then keep edges toward higher IDs.
+    // Map IDs in both directions so the new rows can read the old adjacency.
     std::vector<int> old_id(n), new_id(n);
     std::iota(old_id.begin(), old_id.end(), 0);
     if (degree_order) {
@@ -88,6 +91,7 @@ inline Graph oriented_rows(const Graph& graph, bool degree_order, int workers) {
         new_id[old_id[v]] = v;
     }
     Graph result{std::vector<std::size_t>(n + 1), {}, std::vector<std::size_t>(n)};
+    // Count only edges toward higher new IDs, then reserve each row's slice.
     #pragma omp parallel for if(workers > 1) num_threads(workers) schedule(static)
     for (int v = 0; v < n; ++v) {
         for (int u : neighbors(graph, old_id[v])) {
@@ -141,6 +145,7 @@ Components components(const Graph& graph, bool parallel, int workers) {
     std::iota(labels.begin(), labels.end(), 0);
     for (int iteration = 1;; ++iteration) {
         int changed = 0;
+        // Read last round's labels and write each vertex's next label separately.
         if (parallel) {
             #pragma omp parallel for num_threads(workers) schedule(static) reduction(|:changed)
             for (int v = 0; v < n; ++v) {
@@ -160,6 +165,7 @@ Components components(const Graph& graph, bool parallel, int workers) {
     }
 }
 
+// Use a different algorithm to verify label propagation.
 inline std::vector<int> union_find_labels(const Graph& graph) {
     const int n = static_cast<int>(graph.out_degree.size());
     std::vector<int> parent(n), sizes(n, 1), minimum(n, n), labels(n);
@@ -195,35 +201,37 @@ inline std::vector<int> union_find_labels(const Graph& graph) {
 }
 
 template <typename Row>
-std::uint64_t count_row_triangles(std::span<const int> forward, Row row, bool adaptive) {
+std::uint64_t count_row_triangles(std::span<const int> forward, Row row_for_vertex, bool adaptive) {
+    constexpr std::size_t binary_search_ratio = 8;
     std::uint64_t count = 0;
     // For u < v < w, look for w after v in u's row and in v's forward row.
     for (std::size_t j = 0; j + 1 < forward.size(); ++j) {
-        const auto other = row(forward[j]);
+        const auto neighbor_row = row_for_vertex(forward[j]);
         if (adaptive) {
             auto shorter = forward.subspan(j + 1);
-            auto longer = other;
+            auto longer = neighbor_row;
             if (shorter.size() > longer.size()) {
                 std::swap(shorter, longer);
             }
-            if (shorter.empty() || longer.size() / shorter.size() >= 8) {
+            // For very uneven lists, search for the short list's entries one by one.
+            if (shorter.empty() || longer.size() / shorter.size() >= binary_search_ratio) {
                 for (int vertex : shorter) {
                     count += std::binary_search(longer.begin(), longer.end(), vertex);
                 }
                 continue;
             }
         }
-        std::size_t a = j + 1;
-        std::size_t b = 0;
-        while (a < forward.size() && b < other.size()) {
-            if (forward[a] < other[b]) {
-                ++a;
-            } else if (other[b] < forward[a]) {
-                ++b;
+        std::size_t u_index = j + 1;
+        std::size_t v_index = 0;
+        while (u_index < forward.size() && v_index < neighbor_row.size()) {
+            if (forward[u_index] < neighbor_row[v_index]) {
+                ++u_index;
+            } else if (neighbor_row[v_index] < forward[u_index]) {
+                ++v_index;
             } else {
                 ++count;
-                ++a;
-                ++b;
+                ++u_index;
+                ++v_index;
             }
         }
     }

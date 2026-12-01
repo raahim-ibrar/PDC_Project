@@ -36,14 +36,15 @@ inline int mpi_count(std::size_t count) {
 inline Distribution distribute(const Graph& graph, int rank, int ranks, bool balanced,
                                bool needs_out_degree) {
     Distribution dist{rank, std::vector<int>(ranks + 1), std::vector<int>(ranks), {}};
-    const int n = mpi_count(graph.out_degree.size());
+    // Only rank 0 has the input graph. Broadcast the owner boundaries first.
+    const int vertex_count = mpi_count(graph.out_degree.size());
     if (rank == 0) {
         mpi_count(graph.source.size());
         if (balanced) {
             partition(graph, ranks, dist.bounds);
         } else {
             for (int r = 0; r <= ranks; ++r) {
-                dist.bounds[r] = static_cast<int>(static_cast<std::int64_t>(n) * r / ranks);
+                dist.bounds[r] = static_cast<int>(static_cast<std::int64_t>(vertex_count) * r / ranks);
             }
         }
     }
@@ -55,8 +56,8 @@ inline Distribution distribute(const Graph& graph, int rank, int ranks, bool bal
     // its own CSR offsets starting at zero.
     std::vector<int> row_lengths, out_degrees, edge_counts, edge_offsets;
     if (rank == 0) {
-        row_lengths.resize(n);
-        for (int v = 0; v < n; ++v) {
+        row_lengths.resize(vertex_count);
+        for (int v = 0; v < vertex_count; ++v) {
             row_lengths[v] = mpi_count(graph.offset[v + 1] - graph.offset[v]);
         }
         if (needs_out_degree) {
@@ -89,15 +90,16 @@ inline Distribution distribute(const Graph& graph, int rank, int ranks, bool bal
 template <bool Fused = false, bool Hybrid = false>
 Result mpi_pagerank(const Distribution& dist, double convergence_tolerance = tolerance) {
     static_assert(!Hybrid || Fused, "The hybrid mode uses fused reductions.");
-    const int n = dist.vertices();
-    std::vector<double> scores(dist.size(), 1.0 / n);
-    std::vector<double> local_contributions(dist.size()), contribution(n);
+    const int vertex_count = dist.vertices();
+    std::vector<double> local_scores(dist.size(), 1.0 / vertex_count);
+    std::vector<double> local_contributions(dist.size());
+    std::vector<double> global_contributions(vertex_count);
     double dangling_mass = 0.0;
     if constexpr (Fused) {
-        // All scores start at 1/n. Later rounds get the dangling mass from
-        // the previous round's convergence reduction.
+        // Uniform initial scores make dangling mass equal to the fraction of
+        // vertices with no outgoing edges. Later rounds carry it forward.
         const auto local_sinks = std::count(dist.local.out_degree.begin(), dist.local.out_degree.end(), 0);
-        dangling_mass = static_cast<double>(local_sinks) / n;
+        dangling_mass = static_cast<double>(local_sinks) / vertex_count;
         MPI_Allreduce(MPI_IN_PLACE, &dangling_mass, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
     }
     for (int iteration = 1; iteration <= iteration_limit; ++iteration) {
@@ -106,25 +108,25 @@ Result mpi_pagerank(const Distribution& dist, double convergence_tolerance = tol
         }
         for (int i = 0; i < dist.size(); ++i) {
             const auto degree = dist.local.out_degree[i];
-            local_contributions[i] = degree ? scores[i] / static_cast<double>(degree) : 0.0;
+            local_contributions[i] = degree ? local_scores[i] / static_cast<double>(degree) : 0.0;
             if constexpr (!Fused) {
                 if (degree == 0) {
-                    dangling_mass += scores[i];
+                    dangling_mass += local_scores[i];
                 }
             }
         }
         if constexpr (!Fused) {
             MPI_Allreduce(MPI_IN_PLACE, &dangling_mass, 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
         }
-        MPI_Allgatherv(local_contributions.data(), dist.size(), MPI_DOUBLE, contribution.data(),
+        // A local incoming row can refer to any global vertex.
+        MPI_Allgatherv(local_contributions.data(), dist.size(), MPI_DOUBLE, global_contributions.data(),
                        dist.counts.data(), dist.bounds.data(), MPI_DOUBLE, MPI_COMM_WORLD);
-        // Contributions now hold the previous scores' shares. Each update
-        // can overwrite its own score without affecting another vertex.
-        const double base = (1.0 - damping + damping * dangling_mass) / n;
-        const auto update = [&](int i) {
-            const double updated = pull_rank(dist.local, contribution, i, base);
-            const double delta = std::abs(updated - scores[i]);
-            scores[i] = updated;
+        // The gathered snapshot lets each rank overwrite its scores in place.
+        const double base = (1.0 - damping + damping * dangling_mass) / vertex_count;
+        const auto update_score = [&](int i) {
+            const double updated = pull_rank(dist.local, global_contributions, i, base);
+            const double delta = std::abs(updated - local_scores[i]);
+            local_scores[i] = updated;
             return delta;
         };
         double error = 0.0;
@@ -132,21 +134,23 @@ Result mpi_pagerank(const Distribution& dist, double convergence_tolerance = tol
         if constexpr (Hybrid) {
             #pragma omp parallel for num_threads(2) schedule(static) reduction(+:error,next_dangling)
             for (int i = 0; i < dist.size(); ++i) {
-                error += update(i);
+                error += update_score(i);
                 if (dist.local.out_degree[i] == 0) {
-                    next_dangling += scores[i];
+                    next_dangling += local_scores[i];
                 }
             }
         } else {
             for (int i = 0; i < dist.size(); ++i) {
-                error += update(i);
+                error += update_score(i);
                 if constexpr (Fused) {
                     if (dist.local.out_degree[i] == 0) {
-                        next_dangling += scores[i];
+                        next_dangling += local_scores[i];
                     }
                 }
             }
         }
+        // In fused mode both sums travel together. Every rank sees the same
+        // error and decides to stop on the same iteration.
         std::array<double, 2> sums{error, next_dangling};
         MPI_Allreduce(MPI_IN_PLACE, sums.data(), Fused ? 2 : 1, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
         const double change = sums[0];
@@ -158,9 +162,9 @@ Result mpi_pagerank(const Distribution& dist, double convergence_tolerance = tol
             result.iterations = iteration;
             result.change = change;
             if (dist.rank == 0) {
-                result.ranks.resize(n);
+                result.ranks.resize(vertex_count);
             }
-            MPI_Gatherv(scores.data(), dist.size(), MPI_DOUBLE, result.ranks.data(),
+            MPI_Gatherv(local_scores.data(), dist.size(), MPI_DOUBLE, result.ranks.data(),
                         dist.counts.data(), dist.bounds.data(), MPI_DOUBLE, 0, MPI_COMM_WORLD);
             return result;
         }
@@ -170,14 +174,15 @@ Result mpi_pagerank(const Distribution& dist, double convergence_tolerance = tol
 
 template <bool Jump = false>
 Components mpi_components(const Distribution& dist) {
-    std::vector<int> labels(dist.vertices()), next(dist.size());
+    // The full exchange keeps every vertex's previous label on every rank.
+    std::vector<int> labels(dist.vertices()), next_local_labels(dist.size());
     std::iota(labels.begin(), labels.end(), 0);
     for (int iteration = 1;; ++iteration) {
         int changed = 0;
         for (int i = 0; i < dist.size(); ++i) {
             const int v = dist.begin() + i;
-            next[i] = next_label<Jump>(v, neighbors(dist.local, i), labels);
-            changed |= next[i] != labels[v];
+            next_local_labels[i] = next_label<Jump>(v, neighbors(dist.local, i), labels);
+            changed |= next_local_labels[i] != labels[v];
         }
         MPI_Allreduce(MPI_IN_PLACE, &changed, 1, MPI_INT, MPI_BOR, MPI_COMM_WORLD);
         if (!changed) {
@@ -185,12 +190,13 @@ Components mpi_components(const Distribution& dist) {
                 * (dist.counts.size() - 1);
             return {std::move(labels), iteration, payload};
         }
-        MPI_Allgatherv(next.data(), dist.size(), MPI_INT, labels.data(), dist.counts.data(),
+        MPI_Allgatherv(next_local_labels.data(), dist.size(), MPI_INT, labels.data(), dist.counts.data(),
                        dist.bounds.data(), MPI_INT, MPI_COMM_WORLD);
     }
 }
 
 struct Messages {
+    // Rank-indexed slices into the flat MPI buffer.
     std::vector<int> counts;
     std::vector<int> offsets;
     std::vector<int> values;
@@ -233,7 +239,7 @@ inline void deduplicate_requests(std::vector<std::vector<int>>& requests) {
 
 inline Components mpi_components_sparse(const Distribution& dist) {
     const int ranks = mpi_count(dist.counts.size());
-    // Every remote label starts at its own vertex ID. Find its consumers once.
+    // Ask each owner for the remote labels used by our local rows.
     std::vector<std::vector<int>> requests(ranks);
     for (int neighbor : dist.local.source) {
         const int owner = dist.owner(neighbor);
@@ -242,8 +248,10 @@ inline Components mpi_components_sparse(const Distribution& dist) {
         }
     }
     deduplicate_requests(requests);
+    // Requests we receive tell us which peers want updates for our vertices.
     const auto subscribers = exchange(requests);
-    std::vector<int> labels(dist.vertices()), next(dist.size());
+    // Local and remote labels both start at their vertex IDs.
+    std::vector<int> labels(dist.vertices()), next_local_labels(dist.size());
     std::iota(labels.begin(), labels.end(), 0);
     std::vector<std::vector<int>> updates(ranks);
     std::uint64_t payload = 0;
@@ -251,16 +259,17 @@ inline Components mpi_components_sparse(const Distribution& dist) {
         int changed = 0;
         for (int i = 0; i < dist.size(); ++i) {
             const int v = dist.begin() + i;
-            next[i] = next_label(v, neighbors(dist.local, i), labels);
-            changed |= next[i] != labels[v];
+            next_local_labels[i] = next_label(v, neighbors(dist.local, i), labels);
+            changed |= next_local_labels[i] != labels[v];
         }
         MPI_Allreduce(MPI_IN_PLACE, &changed, 1, MPI_INT, MPI_BOR, MPI_COMM_WORLD);
         if (!changed) {
+            // Each owner supplies its final labels for rank 0's verifier.
             Components result{{}, iteration, payload};
             if (dist.rank == 0) {
                 result.labels.resize(dist.vertices());
             }
-            MPI_Gatherv(next.data(), dist.size(), MPI_INT, result.labels.data(),
+            MPI_Gatherv(next_local_labels.data(), dist.size(), MPI_INT, result.labels.data(),
                         dist.counts.data(), dist.bounds.data(), MPI_INT, 0, MPI_COMM_WORLD);
             return result;
         }
@@ -268,7 +277,7 @@ inline Components mpi_components_sparse(const Distribution& dist) {
         for (int r = 0; r < ranks; ++r) {
             updates[r].clear();
             for (int v : subscribers.from(r)) {
-                const int new_label = next[v - dist.begin()];
+                const int new_label = next_local_labels[v - dist.begin()];
                 if (new_label != labels[v]) {
                     updates[r].push_back(v);
                     updates[r].push_back(new_label);
@@ -276,7 +285,8 @@ inline Components mpi_components_sparse(const Distribution& dist) {
             }
             payload += updates[r].size();
         }
-        std::copy(next.begin(), next.end(), labels.begin() + dist.begin());
+        // Publish the local and requested remote labels before the next round.
+        std::copy(next_local_labels.begin(), next_local_labels.end(), labels.begin() + dist.begin());
         const auto received = exchange(updates);
         for (std::size_t i = 0; i < received.values.size(); i += 2) {
             labels[received.values[i]] = received.values[i + 1];
@@ -287,7 +297,8 @@ inline Components mpi_components_sparse(const Distribution& dist) {
 template <bool Hybrid = false>
 std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
     const int ranks = mpi_count(dist.counts.size());
-    std::vector<std::vector<int>> requests(ranks), replies(ranks);
+    std::vector<std::vector<int>> requests(ranks);
+    std::vector<std::vector<int>> replies(ranks);
     for (int i = 0; i < dist.size(); ++i) {
         const auto row = neighbors(dist.local, i);
         // Only request rows that can be intersected with a nonempty suffix.
@@ -299,28 +310,29 @@ std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
         }
     }
     deduplicate_requests(requests);
-    const auto incoming = exchange(requests);
+    const auto incoming_requests = exchange(requests);
     // Send each row as [length, neighbor IDs] in the order it was requested.
     for (int r = 0; r < ranks; ++r) {
-        for (int vertex : incoming.from(r)) {
+        for (int vertex : incoming_requests.from(r)) {
             const auto row = neighbors(dist.local, vertex - dist.begin());
             replies[r].push_back(mpi_count(row.size()));
             replies[r].insert(replies[r].end(), row.begin(), row.end());
         }
     }
-    const auto received = exchange(replies);
+    const auto received_rows = exchange(replies);
     // These spans borrow the receive buffer, which stays alive through counting.
     std::unordered_map<int, std::span<const int>> remote_rows;
     for (int r = 0; r < ranks; ++r) {
-        auto message = received.from(r);
+        auto message = received_rows.from(r);
         for (int vertex : requests[r]) {
             const auto length = static_cast<std::size_t>(message.front());
             remote_rows.emplace(vertex, message.subspan(1, length));
             message = message.subspan(length + 1);
         }
     }
+    // Hybrid workers share a read-only view. All MPI exchanges are finished.
     const auto& remote = remote_rows;
-    const auto row = [&](int vertex) {
+    const auto row_for_vertex = [&](int vertex) {
         if (vertex >= dist.begin() && vertex < dist.begin() + dist.size()) {
             return neighbors(dist.local, vertex - dist.begin());
         }
@@ -330,11 +342,11 @@ std::uint64_t mpi_triangle_count(const Distribution& dist, bool adaptive) {
     if constexpr (Hybrid) {
         #pragma omp parallel for num_threads(2) schedule(dynamic, 64) reduction(+:local_count)
         for (int i = 0; i < dist.size(); ++i) {
-            local_count += count_row_triangles(neighbors(dist.local, i), row, adaptive);
+            local_count += count_row_triangles(neighbors(dist.local, i), row_for_vertex, adaptive);
         }
     } else {
         for (int i = 0; i < dist.size(); ++i) {
-            local_count += count_row_triangles(neighbors(dist.local, i), row, adaptive);
+            local_count += count_row_triangles(neighbors(dist.local, i), row_for_vertex, adaptive);
         }
     }
     std::uint64_t total = 0;

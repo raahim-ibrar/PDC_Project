@@ -28,7 +28,8 @@ inline double elapsed_ms(Clock::time_point start) {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
 }
 
-// Store incoming edges in CSR: offset[v] to offset[v+1] lists sources for v.
+// The input CSR row for v spans [offset[v], offset[v + 1]) in source.
+// It holds incoming neighbors. out_degree[v] counts v's outgoing edges.
 struct Graph {
     std::vector<std::size_t> offset;
     std::vector<int> source;
@@ -45,6 +46,7 @@ inline Graph make_graph(int vertex_count, std::vector<std::pair<int, int>> edges
     const auto n = static_cast<std::size_t>(vertex_count);
     Graph graph{std::vector<std::size_t>(n + 1), std::vector<int>(edges.size()),
                 std::vector<std::size_t>(n)};
+    // Count the incoming edges per row, then turn those counts into row starts.
     for (const auto& [from, to] : edges) {
         ++graph.out_degree[from];
         ++graph.offset[static_cast<std::size_t>(to) + 1];
@@ -153,6 +155,7 @@ inline void partition(const Graph& graph, int team, std::vector<int>& bounds) {
     for (int t = 1; t < team; ++t) {
         // Compute ceil(work * t / team) without overflowing the product.
         const auto target = (work / team) * t + ((work % team) * t + team - 1) / team;
+        // At boundary v, v + offset[v] is the work in the preceding rows.
         int lo = bounds[t - 1];
         int hi = n;
         while (lo < hi) {
@@ -208,6 +211,8 @@ inline Result parallel_pagerank(const Graph& graph, Schedule schedule, int reque
         }
 
         while (true) {
+            // The implicit barrier leaves a complete contribution snapshot
+            // and dangling-mass sum before any thread pulls a new score.
             #pragma omp for schedule(static) reduction(+:dangling_mass)
             for (int v = 0; v < n; ++v) {
                 if (graph.out_degree[v] == 0) {
@@ -297,8 +302,8 @@ inline Result parallel_pagerank(const Graph& graph, Schedule schedule, int reque
     return {std::move(ranks), iterations, change, iteration_ms, team};
 }
 
-// The verifier pushes scores along outgoing edges instead of gathering CSR rows.
-// Build this view once, outside all timed trials.
+// Transpose incoming CSR into outgoing rows for push verification and
+// undirected graph preparation.
 inline Graph outgoing_view(const Graph& graph) {
     Graph outgoing{std::vector<std::size_t>(graph.offset.size()),
                    std::vector<int>(graph.source.size()), {}};
@@ -320,6 +325,7 @@ inline double verify(const Graph& outgoing, const Result& result, const std::vec
     double dangling = 0.0;
     double difference = 0.0;
     std::vector<double> pushed(n);
+    // Push one extra step and compare its scores with the solver's result.
     for (std::size_t v = 0; v < n; ++v) {
         if (!std::isfinite(ranks[v]) || ranks[v] < 0.0) {
             throw std::runtime_error("Invalid rank.");
