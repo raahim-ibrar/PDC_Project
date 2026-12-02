@@ -1,55 +1,107 @@
 # Noxans | Three GAP graph kernels
 
-CS-3006, Section B, Paper 5: The GAP Benchmark Suite.
+CS-3006, Section B, Paper 5. Raahim Ibrar (23i-0612), Talal Shahid (23i-0594), and Ibrahim Babar (23i-0040).
 
-Raahim Ibrar (23i-0612), Talal Shahid (23i-0594), Ibrahim Babar (23i-0040).
+We use the paper’s unmodified GAP v1.0 OpenMP code as the performance baseline for both contributions. The [OpenMP patch](experiments/gap_v1/kernels.patch) modifies GAP directly. The MPI implementation in [graphbench.cpp](PDC_Project/graphbench.cpp) solves the same three problems across four Docker containers on one PC. The independent serial solvers verify results.
 
-We benchmark the paper's unmodified GAP v1.0 code against our direct OpenMP patches for PageRank, Weakly Connected Components, and Triangle Counting. We also implemented the same three problems with MPI and measured them on the same graphs. [GAP v1.0 study](GAP_V1.md) · [Final report](REPORT.md)
+| Kernel | Change to GAP v1.0 | MPI implementation |
+|---|---|---|
+| PageRank (`pr`) | Reuse an OpenMP team and balance contiguous pull rows by incoming CSR work. | `mpi-fused` partitions pull rows, exchanges rank contributions, and combines the two per-round reductions. |
+| Weakly Connected Components (`cc`) | Balance the row scans in Shiloach–Vishkin root hooking. | `mpi-sparse` propagates labels and sends changes to ranks that requested them. |
+| Triangle Counting (`tc`) | Cache eligible neighbor prefixes and use binary search for highly unequal prefixes. | `mpi-adaptive` batches remote forward-row requests and chooses merge or binary search for each intersection. |
 
-Start with the [team project guide](TEAM_CONTEXT.md) for the build, verification, and demo commands. Reviewers can check the report's benchmark tables with `python3 scripts/check_report.py`.
+See the [technical report](REPORT.md) for results and limitations, and [GAP_V1.md](GAP_V1.md) for the full experiment protocol.
 
-The [earlier experiments](OPTIMIZATION_STUDY.md) cover MPI reductions, CSR preparation, pointer jumping, degree ordering, scheduling, and SIMD. The [earlier GAP comparison](GAP_COMPARISON.md) used a different upstream revision.
+## Dependencies and build
 
-- **PageRank** compares four OpenMP schedules and two MPI partitioners. Work-balanced ranges use cumulative CSR work `v + offset[v]`.
-- **Connected Components** propagates the minimum vertex ID along undirected edges. Compare full-vector MPI exchange with subscription-based exchange of changed boundary labels. Union-find independently checks the resulting labels.
-- **Triangle Counting** intersects sorted forward-neighbor lists. Compare ordinary merging with a variant that uses binary search for highly unequal list lengths. Both MPI modes request remote rows in batches and reduce local 64-bit counts.
+Use WSL 2 with Ubuntu 24.04 and Docker Engine with the Compose v2 plugin. The image is based on Ubuntu 24.04 and installs GCC/G++ 13.3, Open MPI 4.1.6 with its development headers, CMake, and SSH. The host scripts require Python 3.11 or newer. Git and curl are needed for a fresh checkout and the GAP source archives. Run the commands below from the repository root in Linux with the Docker daemon available.
 
-## Windows PageRank build and demo
+On the project PC, the dedicated distro uses the engine and workspace on `D:\Noxans-MPI`. Open it from PowerShell with `wsl -d Noxans-MPI -u root --cd /mnt/d/Noxans-MPI` and use its Docker Engine for the project.
 
-Use Windows x64 and Visual Studio with the Desktop development with C++ workload, MSVC v145 and a Windows SDK. Open `PDC_Project/PDC_Project.vcxproj`, select **Release | x64**, and build. From a Visual Studio Developer PowerShell at this folder, the equivalent steps are:
-
-```powershell
-msbuild PDC_Project/PDC_Project.vcxproj /p:Configuration=Release /p:Platform=x64
-$app = 'PDC_Project/x64/Release/PDC_Project.exe'
-& $app
-& $app data/dangling.txt
-& $app --bench data/isolated.txt 4
+```sh
+unset DOCKER_HOST DOCKER_CONTEXT
+docker compose -f cluster/compose.yaml build node1
+docker compose -f cluster/compose.yaml up -d --no-build --pull never --wait
 ```
 
-The built-in directed cycle gives three equal scores of 1/3. The two-vertex dangling case gives scores of about 0.350877 and 0.649123. The last command checks the sequential and four parallel schedules and emits 80 measured rows. A failed input, convergence or correctness check exits nonzero.
+The first command using Compose builds the shared image and its C++20 MPI executable. For a native Linux build with GCC, OpenMP, Open MPI development headers, and CMake installed, use:
 
-The graph format starts with `vertex_count edge_count`, then has one directed `source destination` pair per input edge. Vertex IDs are zero-based. The loader removes duplicate edges and keeps self-loops and isolated vertices. PageRank uses damping 0.85, recycles dangling rank uniformly, and stops when the L1 update is below 1e-10 or fails at 1,000 iterations.
-
-## Reproduce the original Windows PageRank experiment
-
-The archived Windows timings were collected separately from the Linux cluster experiment. Use the same Release build for all modes. From the repository root:
-
-```powershell
-python scripts/generate.py
-& scripts/benchmark.ps1 -Executable $app -ThreadCounts 1,2,4,8
-python scripts/summarize.py
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --parallel
 ```
 
-The generator uses only Python's standard library and creates six graphs. Scale thread counts to the physical core count on your machine. The summary script expects the full 1, 2, 4, 8-thread matrix for reproducing the reported results. The checked-in CSVs contain that matrix and one separate 8-thread diagnostic. Keep the checked-in results before running a fresh benchmark if you want to compare machines.
+For the timed comparison, the [GAP runner](scripts/run_gap_v1.sh) applies the patch to a copy of the pinned source and compiles both copies in the container. These are the build commands it uses for the main binaries:
 
-`--bench` loads the graph once, runs one warm-up and 16 measured trials for each mode, rotates the order and verifies each returned result outside the timed interval. `total_ms` includes solver allocation and partition setup. `iteration_ms` isolates the iteration region. `--diagnose <graph> <threads>` counts processed incoming edges and times each thread's update work separately from the benchmark. It excludes explicit barrier waiting but can include dynamic scheduling and operating system preemption.
+```sh
+make -C "$stage/stock" -j2 'CXX_FLAGS=-std=c++11 -O3 -march=native -fopenmp' pr cc tc
+make -C "$stage/patched" -j2 'CXX_FLAGS=-std=c++11 -O3 -march=native -fopenmp' pr cc tc
+mpicxx -std=c++20 -O3 -march=native -fopenmp "$stage/noxans/graphbench.cpp" -o "$stage/graphbench"
+```
+
+Here `stage` is the temporary build directory created by the runner. The runner also compiles the equal-vertex PageRank control with `-DGAP_EQUAL_VERTEX_RANGES`.
+
+## Smoke test and fixtures
+
+With the cluster running, launch one rank per container. The smoke test prints four distinct hostnames and an MPI reduction sum of 10. Then run the three small fixtures and the full correctness suite:
+
+```sh
+docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4
+docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 /opt/noxans/graphbench pr /data/cycle.txt mpi-fused 4 1
+docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 /opt/noxans/graphbench cc /data/triangles.txt mpi-sparse 4 1
+docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 /opt/noxans/graphbench tc /data/triangles.txt mpi-adaptive 4 1
+python3 scripts/benchmark_cluster.py --verify-only
+```
+
+| Run | Expected answer | Field to check in the CSV output |
+|---|---|---|
+| PR on [cycle.txt](data/cycle.txt) | The three vertices each have PageRank 1/3. | `residual` is zero or within the verifier tolerance. The CLI emits the residual instead of individual scores. |
+| CC on [triangles.txt](data/triangles.txt) | Three components: `{0,1,2,3}`, `{4,5}`, and `{6}`. | `result_count=3` |
+| TC on [triangles.txt](data/triangles.txt) | Two triangles: `{0,1,2}` and `{0,1,3}`. | `result_count=2` |
+
+Each fixture command prints a CSV header and one verified trial row. A failed check exits nonzero. The arguments after `graphbench` are kernel, graph file, backend, workers, and optional trial count (default 16). The worker count must match the rank count passed to `run-mpi`. Successful verification also prints `PASS` for each fixture in the Python suite. Stop the cluster with `docker compose -f cluster/compose.yaml stop`.
+
+### Input and timing fields
+
+Noxans text inputs start with `vertex_count edge_count`, followed by that many directed `source destination` pairs. IDs are integers from 0 to `vertex_count - 1`, and the header preserves isolated vertices. The loader removes duplicate arcs. PageRank uses edge direction, keeps self-loops, and redistributes dangling rank uniformly. CC and TC use the simple undirected projection. GAP reads a headerless `.el` edge list and the runner passes `-s` to symmetrize it. The timed inputs are paired `.el` and `.txt` files with identical arcs and no isolates.
+
+MPI reports `setup_ms` for preparation and distribution, `solve_ms` for kernel work and communication, and `total_ms` for both phases and their synchronization. Use `solve_ms` for the kernel comparison with GAP. GAP’s built-in timer excludes graph loading and verification.
+
+## Reproduce the paper comparison
+
+In a fresh checkout, build and start the cluster as above and generate the four input pairs with the exact revision of GAP’s converter used in the study. In the dedicated project workspace, you can skip generation if the input pairs and manifests are already present. The runner checks their hashes.
+
+```sh
+curl -fL https://codeload.github.com/sbeamer/gapbs/tar.gz/941462c7c42e786e4e006a9211b0576ef78d23f7 -o /tmp/noxans-gap-converter.tar.gz
+docker compose -f cluster/compose.yaml exec -T node1 mkdir -p /tmp/noxans-gapbs
+docker compose -f cluster/compose.yaml exec -T node1 tar -xzf - --strip-components=1 -C /tmp/noxans-gapbs < /tmp/noxans-gap-converter.tar.gz
+docker compose -f cluster/compose.yaml exec -T node1 make -C /tmp/noxans-gapbs -j2 'CXX_FLAGS=-std=c++11 -O3 -march=native -fopenmp' converter
+PYTHONPATH=scripts python3 - <<'PY'
+from benchmark_gap import generate
+
+for scale in (14, 16):
+    for family in ("kron", "urand"):
+        print(generate(family, scale))
+PY
+```
+
+Download the paper’s v1.0 baseline archive. The first run builds and verifies the programs. The next two commands reproduce the full matrix and the MPI phase-timing repeat in separate output folders.
+
+```sh
+curl -fL https://codeload.github.com/sbeamer/gapbs/tar.gz/e767504cd438e4e9fb53adc892af5d156556df22 -o /tmp/noxans-gap-v1.tar.gz
+sh scripts/run_gap_v1.sh /tmp/noxans-gap-v1.tar.gz --verify-only
+sh scripts/run_gap_v1.sh /tmp/noxans-gap-v1.tar.gz --results results/gap_v1_reproduction
+sh scripts/run_gap_v1.sh /tmp/noxans-gap-v1.tar.gz --mpi-only --results results/gap_v1_mpi_phases_reproduction
+```
+
+Run from the workspace containing `cluster/`, `data/`, and the `results/gap_reference/` manifests. If the checkout lives elsewhere, give `run_gap_v1.sh` its absolute path in that checkout. The runner starts and stops the cluster each time. It writes input hashes, verification records, raw trials, and medians and IQRs. Both timed runs use two blocks of eight trials with one discarded warm-up per block. The MPI-only repeat uses the checked-in stock GAP medians. See [GAP_V1.md](GAP_V1.md) for settings, comparison formulas, and results. Run `python3 scripts/check_report.py` to check the report against the checked-in CSVs without running any benchmarks.
+
+## Legacy
+
+### Reproduce the original Windows PageRank experiment
+
+The archived Windows-only demo uses Visual Studio with C++ v145. From a Developer PowerShell, build with `msbuild PDC_Project/PDC_Project.vcxproj /p:Configuration=Release /p:Platform=x64` and run `./PDC_Project/x64/Release/PDC_Project.exe` for the built-in cycle. The archived matrix uses [generate.py](scripts/generate.py), [benchmark.ps1](scripts/benchmark.ps1), and [summarize.py](scripts/summarize.py). The final three-kernel experiment uses the Linux workflow above.
 
 ## Attribution
 
-The GAP Benchmark Suite (Beamer, Asanović and Patterson, 2017) provides the official v1.0 baseline and the source for the direct OpenMP patches under `experiments/gap_v1/`. GAP's legacy `pr_spmv.cc` informed the separately written Noxans PageRank implementation. The independent push verifier applies our normalized dangling rule. VEBO is related work on balancing vertices and edges. OpenAI Codex assisted with proposal drafting, implementation, validation and preparing the report and slides.
-
-- [GAP paper](https://arxiv.org/abs/1508.03619)
-- [GAP repository](https://github.com/sbeamer/gapbs)
-- [VEBO](https://arxiv.org/abs/1806.06576)
-
-The Linux experiment uses generated, scaled-down versions of GAP's Kron and Urand graph families. Connected Components uses synchronous label propagation and Triangle Counting uses ordered adjacency intersections. Both follow GAP's graph and output definitions.
+Scott Beamer, Krste Asanović, and David A. Patterson supplied the reference kernels, graph definitions, and generators. We use [GAP v1.0 at e767504](https://github.com/sbeamer/gapbs/commit/e767504cd438e4e9fb53adc892af5d156556df22) under the [GAP license](experiments/gap_v1/LICENSE-GAP), and generated the Kron and Urand inputs with the converter at `941462c`. GAP’s legacy PageRank code informed the separately written Noxans implementation. [VEBO](https://arxiv.org/abs/1806.06576) is related work on balancing vertices and edges. OpenAI Codex assisted with drafting, implementation, validation, and preparing the report and slides. [The GAP Benchmark Suite](https://arxiv.org/abs/1508.03619)

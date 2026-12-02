@@ -24,6 +24,12 @@ GAP supplies graph problems, input families, reference code, and verification ru
 
 The public repository includes the source patch, the pinned baseline identity, and the trial data. The independent serial solvers serve as references for correctness. [Study and reproduction commands](GAP_V1.md)
 
+```text
+PR  snapshot contributions -> pull ranges -> reduce error
+CC  hook roots over ranges -> compress paths -> repeat on change
+TC  choose eligible prefixes -> merge or search -> sum counts
+```
+
 ## Direct changes to GAP v1.0
 
 ### PageRank
@@ -42,11 +48,24 @@ GAP intersects sorted neighbor lists and counts each triangle once under u > v >
 
 PageRank performs O(V + E) work per round. The Connected Components hooking phase scans all outgoing arcs per round, and path-compression work depends on the parent chains. Both scheduling patches build ranges once per call in O(T log V) boundary-search work for T threads. Each cut uses the CSR prefix v + offset[v], which assigns work even to isolates. Triangle Counting adds one prefix lookup per row and a temporary O(V) array. Its search path targets pairs with very unequal prefix lengths.
 
-```text
-PR  snapshot contributions -> pull ranges -> reduce error
-CC  hook roots over ranges -> compress paths -> repeat on change
-TC  choose eligible prefixes -> merge or search -> sum counts
-```
+### Parallel efficiency
+
+| Graph | Kernel | Stock GAP 2/4/8T | Patched GAP 2/4/8T | MPI 1/2/4R |
+| --- | --- | --- | --- | --- |
+| Kron 14 | PageRank | 99% / 100% / 75% | 117% / 89% / 72% | 117% / 85% / 46% |
+| Kron 14 | Components | 74% / 74% / 52% | 72% / 75% / 49% | 61% / 12% / 9% |
+| Kron 14 | Triangles | 99% / 95% / 72% | 97% / 89% / 76% | 46% / 25% / 21% |
+| Urand 14 | PageRank | 96% / 80% / 71% | 94% / 76% / 60% | 107% / 66% / 26% |
+| Urand 14 | Components | 73% / 78% / 64% | 89% / 72% / 60% | 68% / 12% / 6% |
+| Urand 14 | Triangles | 99% / 94% / 90% | 106% / 94% / 91% | 103% / 39% / 24% |
+| Kron 16 | PageRank | 95% / 95% / 78% | 100% / 100% / 65% | 109% / 88% / 54% |
+| Kron 16 | Components | 75% / 58% / 50% | 80% / 61% / 52% | 57% / 15% / 10% |
+| Kron 16 | Triangles | 100% / 96% / 81% | 99% / 96% / 82% | 38% / 20% / 14% |
+| Urand 16 | PageRank | 95% / 92% / 73% | 99% / 57% / 54% | 87% / 67% / 33% |
+| Urand 16 | Components | 90% / 90% / 66% | 91% / 93% / 64% | 65% / 11% / 6% |
+| Urand 16 | Triangles | 104% / 79% / 91% | 103% / 87% / 91% | 103% / 35% / 22% |
+
+For E = S/P, OpenMP uses each build's own 1-thread median divided by its P-thread median for S, while MPI uses stock GAP's 1-thread median divided by MPI solve time at P ranks. MPI efficiency can exceed 100% because it also captures differences between implementations. At four ranks, Components achieved only 6–10% across the four graphs, where repeated label exchanges add to the cost of convergence.
 
 ## Experimental setup and validation
 
@@ -63,13 +82,25 @@ GAP's converter at [commit 941462c](https://github.com/sbeamer/gapbs/tree/941462
 
 Table 1. Each undirected edge is stored in both directions. The scale is the generator input.
 
-An AMD Ryzen 9 6900HX PC with eight physical cores hosted four Ubuntu 24.04 containers inside WSL with 7.4 GiB available to the guest. We used GCC 13.3, Open MPI 4.1.6, and -O3 -march=native -fopenmp. Both GAP builds used C++11. The MPI implementations used C++20 and one thread per rank.
+The AMD Ryzen 9 6900HX host had eight physical cores and 16 GiB of installed RAM. Docker Engine in WSL 2 saw 7.35 GiB, shared by four Ubuntu 24.04 containers with no individual memory caps. WSL used its default memory setting. The measured builds used GCC 13.3, Open MPI 4.1.6, and -O3 -march=native -fopenmp, with -std=c++11 for GAP and -std=c++20 for MPI. Each MPI rank used one thread.
 
 ### Measurements and correctness
 
 OpenMP uses 1, 2, 4, and 8 threads with fixed-size teams pinned to cores. MPI uses 1, 2, and 4 ranks. Each configuration uses two blocks of eight trials with one discarded warm-up per block. The OpenMP variant order and MPI rank-count order reverse in the second blocks. GAP's timer includes patch setup and excludes graph loading and verification. The original matrix contains 148 configurations and 2,368 measured trials. Phase timing repeats the 36 MPI configurations only, yielding 576 additional measured trials.
 
-GAP's original verifier passed for all three kernels, builds, and thread counts, including the PageRank control. The 3-cycle produced one component and one triangle. A skewed fixture with isolates produced six components and two triangles. The timed Connected Components runs were also verified. All MPI trials use independent project verifiers. Component and triangle counts were exact. PageRank used 0.85 damping, a 1,000-iteration cap, and a residual below 1e-4 in both tools. The GAP schedules also matched iteration counts. [Verification data](results/gap_v1/verification.csv)
+GAP verification passed for every build and thread count, including the PageRank control, and for every timed Components trial. MPI used independent project verifiers. Both tools matched exact counts and used PageRank damping 0.85, a 1,000-iteration cap, and residual tolerance 1e-4. GAP schedules matched their iteration counts. [Verification data](results/gap_v1/verification.csv)
+
+### Hand-checked fixtures
+
+The directed cycle has edges 0 → 1, 1 → 2, 2 → 0. Each vertex gets the same incoming share and teleport term, so its PageRank is 1/3. GAP symmetrizes the cycle, giving equal scores by symmetry, one component {0,1,2}, and one triangle {0,1,2}. [Cycle input](data/cycle.txt)
+
+| Cycle | Expected | Stock GAP (8T) | Patched GAP (8T) | MPI (4R) |
+| --- | --- | --- | --- | --- |
+| PageRank | 1/3 each | Verifier PASS | Verifier PASS | Residual 0 |
+| Components | 1 component | 1 | 1 | 1 |
+| Triangles | 1 triangle | 1 | 1 | See fixture below |
+
+The MPI triangles fixture has undirected edges 0–1, 0–2, 0–3, 1–2, 1–3, and 4–5 after removing duplicates and loops. Vertex 6 is isolated. The components are {0,1,2,3}, {4,5}, and {6}, and the triangles are {0,1,2} and {0,1,3}. The four-rank solvers returned 3 components and 2 triangles. [Triangles input](data/triangles.txt) · [GAP checks](scripts/benchmark_gap_v1.py) · [MPI checks](scripts/benchmark_cluster.py)
 
 ## Direct speedups over unmodified GAP
 

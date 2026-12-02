@@ -9,7 +9,7 @@ import re
 import sys
 from pathlib import Path
 
-from benchmark_gap_v1 import RANKS, summarize
+from benchmark_gap_v1 import MPI_BACKENDS, RANKS, summarize
 from compare_gap_mpi import PHASES, compare, index, read_rows
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -74,6 +74,7 @@ def report_table(header):
 
 
 phase_rows = read_rows(PHASES / "summary.csv")
+phase_data = index(phase_rows)
 matched, best, sanity = compare(rows, phase_rows)
 for name, computed_rows in (("comparison", matched), ("best", best), ("sanity", sanity)):
     check(f"{name}.csv", read_rows(PHASES / f"{name}.csv"),
@@ -94,10 +95,10 @@ stock_medians = {(graph, kernel, n): float(row["median_ms"])
                  for (graph, kernel, mode, n), row in data.items() if mode == "stock"}
 phase_recomputed = [{key: str(value) for key, value in row.items()}
                     for row in summarize(raw, stock_medians)]
-check("MPI medians, IQRs and ratios", index(phase_rows), index(phase_recomputed))
+check("MPI medians, IQRs and ratios", phase_data, index(phase_recomputed))
 verification_rows = read_rows(PHASES / "verification.csv")
 check("MPI verification", {key: row["verified"] for key, row in index(verification_rows).items()},
-      {key: "PASS" for key in index(phase_rows)})
+      {key: "PASS" for key in phase_data})
 for row in rows:
     if row["mode"].startswith("mpi-"):
         graph, kernel, n = row["graph"], row["kernel"], int(row["workers"])
@@ -141,6 +142,24 @@ for line in report.splitlines():
               [f3(ms(graph, "pr", mode, threads)) for mode in ("stock", "equal_vertices", "patched")])
 check("Table 5 rows", sorted(control_rows), expected_threads)
 
+efficiency_expected = []
+for label, graph in GRAPHS.items():
+    for name, kernel in KERNELS.items():
+        stock_one = ms(graph, kernel, "stock", 1)
+        cells = []
+        for mode in ("stock", "patched"):
+            one_thread = ms(graph, kernel, mode, 1)
+            cells.append(" / ".join(f"{one_thread / ms(graph, kernel, mode, n) / n:.0%}"
+                                    for n in THREADS[1:]))
+        solve_times = [float(phase_data[graph, kernel, MPI_BACKENDS[kernel], str(n)]["solve_median_ms"])
+                       for n in RANKS]
+        cells.append(" / ".join(f"{stock_one / solve / n:.0%}"
+                                for n, solve in zip(RANKS, solve_times)))
+        efficiency_expected.append([label, name, *cells])
+check("Parallel efficiency",
+      report_table("| Graph | Kernel | Stock GAP 2/4/8T | Patched GAP 2/4/8T | MPI 1/2/4R |"),
+      efficiency_expected)
+
 # Counts quoted in the text.
 for kernel in KERNELS.values():
     cases = [(g, t) for g in GRAPHS.values() for t in THREADS]
@@ -169,5 +188,5 @@ check("Configurations", len(rows), 148)
 if failures:
     print("FAILED", *failures, sep="\n")
     sys.exit(1)
-print("PASS: REPORT.md Tables 2 through 5 match the archived GAP and new MPI results.")
+print("PASS: REPORT.md Tables 2 through 5 and 12 parallel efficiency rows match the CSVs.")
 print("PASS: 36 matched comparisons, 12 best comparisons, 576 MPI trials, and 36 verified configurations.")
