@@ -125,6 +125,8 @@ Table 3. Each cell gives stock GAP / MPI solve / MPI total in median ms, then GA
 
 Stock GAP starts with loaded CSR. MPI setup covers rank-0 graph preparation, partitioning and distribution. Solve starts after a barrier and includes kernel communication and result collection. Total spans setup, the barrier and solve. Each time is the maximum across ranks. The phase maxima can come from different ranks. Graph loading and verification are outside the MPI timers.
 
+For one-rank Kron 14 Components, setup includes rank 0 building undirected CSR with `undirected_view` and accounts for 52.372 ms of the 56.720 ms total median, with a 3.781 ms solve median. Stock GAP builds its graph before its timer starts, so `solve_ms` gives the comparable kernel timing boundary and `total_ms` shows MPI's end-to-end cost. [Kron 14 phase medians](results/gap_v1_mpi_phases/summary.csv)
+
 12 of 36 new total medians differed from the archived total by more than the larger IQR. The new total includes the inserted phase barrier. [Sanity check](results/gap_v1_mpi_phases/sanity.csv) · [Secondary one-rank scaling and phase IQRs](results/gap_v1_mpi_phases/summary.csv)
 
 ## Best times and limitations
