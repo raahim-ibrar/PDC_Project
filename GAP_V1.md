@@ -13,7 +13,7 @@ The baseline is the unmodified OpenMP implementation from [GAP v1.0, commit e767
 - Use the four existing isolate-compacted Kron and Urand inputs at scales 14 and 16, generated with GAP's converter at `941462c`. Validate both input formats against the recorded edge-list checksum. Use the same host, Ubuntu image, GCC 13.3, and `-O3 -march=native -fopenmp` for stock and patched GAP. The GAP build uses C++11 and the Noxans MPI build uses C++20.
 - Run OpenMP at 1, 2, 4, and 8 threads, with dynamic team resizing disabled and threads placed on nearby cores. Use two blocks of eight timed trials, reversing the variant order in the second block, with a discarded warm-up per block. Use the built-in GAP timer, which excludes graph loading and verification and includes each patch's setup. GAP v1.0 prints iteration progress inside the PageRank and Connected Components timers for both variants.
 - Run GAP’s own verifier for every graph, variant, and thread count. Also verify every timed Connected Components trial. Check exact component and triangle counts against the previous independently verified counts. Keep the PageRank damping at 0.85, tolerance at `1e-4`, and cap at 1,000 iterations. Check its residual and matching iteration counts across the OpenMP variants.
-- Use `mpi-fused`, `mpi-sparse`, and `mpi-adaptive` on the same graph edges, with 1, 2, and 4 ranks across the dedicated Docker containers. Use one thread per rank. Validate each MPI trial against the independent project verifiers and check the counts or the PageRank residual against the same acceptance criteria. The MPI timer includes graph preparation, partitioning, and communication and reports the slowest rank. MPI scaling is relative to one MPI rank.
+- Use `mpi-fused`, `mpi-sparse`, and `mpi-adaptive` on the same graph edges, with 1, 2, and 4 ranks across the dedicated Docker containers. Use one thread per rank. Validate each MPI trial against the independent project verifiers and check exact counts or the PageRank residual. Compare solve time with unmodified GAP at the same worker count. MPI solve includes communication and collecting results. Setup includes rank-0 graph preparation, partitioning and distribution. Total includes both phases and their barrier. Each timer takes the maximum across ranks.
 
 ## Results
 
@@ -29,6 +29,8 @@ The unmodified v1.0 PageRank kernel already distributes work in 64-vertex chunks
 
 [Input manifest](results/gap_v1/inputs.csv) · [Verification](results/gap_v1/verification.csv) · [Raw trials](results/gap_v1/trials.csv) · [Summary](results/gap_v1/summary.csv)
 
+The MPI-only repeat uses the archived stock GAP medians with no new OpenMP runs. The headline ratio is stock GAP time divided by MPI solve time. The matched total-time ratio and best available times use the same stock baseline. The new summary's `speedup_over_mpi_1` gives secondary total-time scaling. The archived summary's MPI `speedup_over_gap` uses its original total times. [Matched comparisons](results/gap_v1_mpi_phases/comparison.csv) · [Best times](results/gap_v1_mpi_phases/best.csv) · [Phase summary](results/gap_v1_mpi_phases/summary.csv) · [Total-time sanity check](results/gap_v1_mpi_phases/sanity.csv)
+
 ## Reproduce
 
 Use the existing [cluster workspace](cluster/README.md), Python 3.11 or newer, and the four generated `data/gap_*.el` / `data/gap_*.txt` pairs with the `results/gap_reference/` manifests. The [earlier GAP comparison](GAP_COMPARISON.md#reproduction) reproduces those exact inputs. From the Linux workspace with the cluster and input files, run the script from the Noxans repository. Replace `REPO` with the path to that checkout.
@@ -37,6 +39,7 @@ Use the existing [cluster workspace](cluster/README.md), Python 3.11 or newer, a
 curl -fL https://codeload.github.com/sbeamer/gapbs/tar.gz/e767504cd438e4e9fb53adc892af5d156556df22 -o gap-v1-source.tar.gz
 sh REPO/scripts/run_gap_v1.sh gap-v1-source.tar.gz --verify-only
 sh REPO/scripts/run_gap_v1.sh gap-v1-source.tar.gz --results results/gap_v1_reproduction
+sh REPO/scripts/run_gap_v1.sh gap-v1-source.tar.gz --mpi-only --results results/gap_v1_mpi_phases_reproduction
 ```
 
 The script creates temporary executables in the dedicated containers and stops the cluster on exit. The checks-only run builds both versions, checks tiny fixtures and the first benchmark graph, and verifies the four-rank launch. The measured run writes the input manifest, verification results, per-trial timings, and a summary with medians, IQRs, per-block medians, and speedups.

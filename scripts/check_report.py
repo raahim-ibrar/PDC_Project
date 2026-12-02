@@ -1,4 +1,4 @@
-"""Check REPORT.md's GAP v1.0 tables and counts against results/gap_v1/summary.csv.
+"""Check the GAP v1.0 report tables and counts against archived and phased CSVs.
 
 Run from the repository root: python3 scripts/check_report.py
 Uses only the standard library and exits with status 1 if any check fails.
@@ -9,11 +9,13 @@ import re
 import sys
 from pathlib import Path
 
+from benchmark_gap_v1 import RANKS, summarize
+from compare_gap_mpi import PHASES, compare, index, read_rows
+
 ROOT = Path(__file__).resolve().parent.parent
 GRAPHS = {"Kron 14": "gap_kron_16384", "Urand 14": "gap_urand_16384",
           "Kron 16": "gap_kron_65536", "Urand 16": "gap_urand_65536"}
 KERNELS = {"PageRank": "pr", "Components": "cc", "Triangles": "tc"}
-MPI_MODE = {"pr": "mpi-fused", "cc": "mpi-sparse", "tc": "mpi-adaptive"}
 THREADS = (1, 2, 4, 8)
 SHOWN_THREADS = (4, 8)
 
@@ -60,33 +62,84 @@ for line in report.splitlines():
 expected_threads = sorted((graph, threads) for graph in GRAPHS.values() for threads in SHOWN_THREADS)
 check("Table 2 rows", sorted(direct_rows), expected_threads)
 
-# Table 3: GAP 4T and MPI 1/2/4 ranks with scaling.
-mpi_rows = []
-for line in report.splitlines():
-    match = re.match(r"\| (Kron|Urand) (\d+) \| (PageRank|Components|Triangles) \| ([\d.]+) \| "
-                     r"([\d.]+) \| ([\d.]+) \| ([\d.]+) \| ([\d.]+)× / (\d+)% \|", line)
-    if not match:
-        continue
-    graph, kernel = GRAPHS[f"{match[1]} {match[2]}"], KERNELS[match[3]]
-    mpi_rows.append((graph, kernel))
-    mode = MPI_MODE[kernel]
-    scaling = float(data[(graph, kernel, mode, 4)]["speedup_over_mpi_1"])
-    check(f"Table 3 {graph} {kernel}", list(match.groups()[3:]),
-          [f3(ms(graph, kernel, "stock", 4))] + [f3(ms(graph, kernel, mode, r)) for r in (1, 2, 4)]
-          + [f"{scaling:.2f}", str(round(scaling / 4 * 100))])
-check("Table 3 rows", sorted(mpi_rows),
-      sorted((graph, kernel) for graph in GRAPHS.values() for kernel in KERNELS.values()))
+def report_table(header):
+    lines = report.splitlines()
+    start = lines.index(header) + 2
+    table_rows = []
+    for line in lines[start:]:
+        if not line.startswith("| "):
+            break
+        table_rows.append([cell.strip() for cell in line.strip("|").split("|")])
+    return table_rows
 
-# Table 4: PageRank control.
+
+phase_rows = read_rows(PHASES / "summary.csv")
+matched, best, sanity = compare(rows, phase_rows)
+for name, computed_rows in (("comparison", matched), ("best", best), ("sanity", sanity)):
+    check(f"{name}.csv", read_rows(PHASES / f"{name}.csv"),
+          [{key: str(value) for key, value in row.items()} for row in computed_rows])
+
+raw = read_rows(PHASES / "trials.csv")
+for trial in raw:
+    for field in ("workers", "block", "trial"):
+        trial[field] = int(trial[field])
+    for field in ("total_ms", "setup_ms", "solve_ms"):
+        trial[field] = float(trial[field])
+expected_trials = {(row["graph"], row["kernel"], row["mode"], int(row["workers"]), block, trial)
+                   for row in phase_rows for block in (1, 2) for trial in range(1, 9)}
+observed_trials = [(r["graph"], r["kernel"], r["mode"], r["workers"], r["block"], r["trial"])
+                   for r in raw]
+check("MPI trial identities", sorted(observed_trials), sorted(expected_trials))
+stock_medians = {(graph, kernel, n): float(row["median_ms"])
+                 for (graph, kernel, mode, n), row in data.items() if mode == "stock"}
+phase_recomputed = [{key: str(value) for key, value in row.items()}
+                    for row in summarize(raw, stock_medians)]
+check("MPI medians, IQRs and ratios", index(phase_rows), index(phase_recomputed))
+verification_rows = read_rows(PHASES / "verification.csv")
+check("MPI verification", {key: row["verified"] for key, row in index(verification_rows).items()},
+      {key: "PASS" for key in index(phase_rows)})
+for row in rows:
+    if row["mode"].startswith("mpi-"):
+        graph, kernel, n = row["graph"], row["kernel"], int(row["workers"])
+        check(f"Archived MPI ratio {graph} {kernel} {n}", row["speedup_over_gap"],
+              f"{ms(graph, kernel, 'stock', n) / float(row['median_ms']):.6f}")
+
+def matched_cell(row):
+    values = " / ".join(f3(float(row[f])) for f in ("gap_ms", "mpi_solve_ms", "mpi_total_ms"))
+    ratios = " / ".join(f"{float(row[f]):.2f}×" for f in ("gap_over_mpi_solve", "gap_over_mpi_total"))
+    return values + "<br>" + ratios
+
+
+by_match = {(r["graph"], r["kernel"], r["workers"]): r for r in matched}
+check("Table 3 matched worker comparisons",
+      report_table("| Graph | Kernel | 1T / 1R | 2T / 2R | 4T / 4R |"),
+      [[label, name, *(matched_cell(by_match[graph, kernel, n]) for n in RANKS)]
+       for label, graph in GRAPHS.items() for name, kernel in KERNELS.items()])
+
+by_best = {(r["graph"], r["kernel"]): r for r in best}
+best_expected = []
+for label, graph in GRAPHS.items():
+    for name, kernel in KERNELS.items():
+        row = by_best[graph, kernel]
+        gap = f"{float(row['gap_ms']):.3f} ({row['gap_threads']}T)"
+        solve = f"{float(row['mpi_solve_ms']):.3f} ({row['mpi_solve_ranks']}R)"
+        total = f"{float(row['mpi_total_ms']):.3f} ({row['mpi_total_ranks']}R)"
+        ratios = f"{float(row['gap_over_mpi_solve']):.2f}× / {float(row['gap_over_mpi_total']):.2f}×"
+        best_expected.append([label, name, gap, solve, total, ratios])
+check("Table 4 best-time comparisons",
+      report_table("| Graph | Kernel | Stock GAP | MPI solve | MPI total | GAP / MPI (S / T) |"),
+      best_expected)
+
+# Table 5: PageRank control.
 control_rows = []
 for line in report.splitlines():
     match = re.match(r"\| (Kron|Urand) (\d+) \| (\d) \| ([\d.]+) \| ([\d.]+) \| ([\d.]+) \|$", line)
     if match:
         graph, threads = GRAPHS[f"{match[1]} {match[2]}"], int(match[3])
         control_rows.append((graph, threads))
-        check(f"Table 4 {graph} {threads}T", list(match.groups()[3:]),
+        check(f"Table 5 {graph} {threads}T", list(match.groups()[3:]),
               [f3(ms(graph, "pr", mode, threads)) for mode in ("stock", "equal_vertices", "patched")])
-check("Table 4 rows", sorted(control_rows), expected_threads)
+check("Table 5 rows", sorted(control_rows), expected_threads)
 
 # Counts quoted in the text.
 for kernel in KERNELS.values():
@@ -111,11 +164,10 @@ equal_slower = sum(ms(g, "pr", "equal_vertices", t) > ms(g, "pr", "stock", t) fo
 mentions(f"The equal-vertex control was slower than unmodified GAP in {equal_slower} of 16 cases")
 edge_better = sum(ms(g, "pr", "patched", t) < ms(g, "pr", "equal_vertices", t) for g in GRAPHS.values() for t in THREADS)
 mentions(f"lowered the median compared with equal vertices in {edge_better} of 16 cases")
-mpi_lower = sum(ms(g, k, MPI_MODE[k], 4) < ms(g, k, MPI_MODE[k], 1) for g in GRAPHS.values() for k in MPI_MODE)
-mentions(f"Four ranks lowered the median relative to one rank in {mpi_lower} of 12 cases")
 check("Configurations", len(rows), 148)
 
 if failures:
     print("FAILED", *failures, sep="\n")
     sys.exit(1)
-print("REPORT.md Tables 2 through 4 and benchmark counts match results/gap_v1/summary.csv.")
+print("PASS: REPORT.md Tables 2 through 5 match the archived GAP and new MPI results.")
+print("PASS: 36 matched comparisons, 12 best comparisons, 576 MPI trials, and 36 verified configurations.")

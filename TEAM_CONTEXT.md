@@ -60,7 +60,7 @@ The first run builds stock and patched GAP, checks fixtures and the first Kron i
 ## What to say about the results
 
 - Our strongest speedups that repeated in both measurement blocks were **1.17× for PageRank**, **1.06× for Connected Components**, and **1.14× for Triangle Counting**. Each came from a particular graph and thread count. Some cases slowed down. Compare stock and patched medians at the same thread count.
-- The OpenMP timer includes the patch's setup and excludes graph loading and verification. MPI also includes graph preparation, partitioning, and communication. The report shows MPI scaling relative to one MPI rank.
+- Unmodified GAP v1.0 is the performance baseline for both contributions. The MPI headline compares solver time against GAP at the same worker count. The report also gives end-to-end MPI time, including graph preparation, partitioning and distribution. Scaling relative to one MPI rank is a secondary metric in the phase summary.
 - The Connected Components patch inherits GAP's unsynchronized parent updates. Its verification passed on the tested inputs.
 
 Read the [final report](REPORT.md) for the explanation of the experiments and the [GAP v1.0 study](GAP_V1.md) for the protocol and results. The [summary CSV](results/gap_v1/summary.csv) has medians and speedups for all configurations.

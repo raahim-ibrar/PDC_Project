@@ -4,6 +4,7 @@ import argparse
 import csv
 from hashlib import file_digest
 import io
+import math
 from pathlib import Path
 import re
 from statistics import median, quantiles
@@ -150,35 +151,76 @@ def mpi_run(stage, kernel, graph, ranks, trials):
 def record_trials(rows, graph, kernel, mode, workers, block, times, iterations):
     for trial, (elapsed, rounds) in enumerate(zip(times, iterations), 1):
         rows.append({"graph": graph["graph"], "kernel": kernel, "mode": mode, "workers": workers,
-                     "block": block, "trial": trial, "total_ms": elapsed, "iterations": rounds})
+                     "block": block, "trial": trial, "total_ms": elapsed, "iterations": rounds,
+                     "setup_ms": "", "solve_ms": ""})
 
 
-def summarize(rows):
+def summarize(rows, stock_medians=None):
     groups = {}
     for row in rows:
         key = tuple(row[field] for field in ("graph", "kernel", "mode", "workers"))
-        groups.setdefault(key, []).append(row["total_ms"])
-    for (graph, kernel, mode, workers), times in groups.items():
+        groups.setdefault(key, []).append(row)
+    for (graph, kernel, mode, workers), group in groups.items():
+        times = [float(row["total_ms"]) for row in group]
         q1, _, q3 = quantiles(times, method="inclusive")
         center = median(times)
         mpi = mode.startswith("mpi-")
-        base = median(groups[graph, kernel, mode if mpi else "stock", 1 if mpi else workers])
-        yield {"graph": graph, "kernel": kernel, "mode": mode, "workers": workers,
+        if stock_medians is None:
+            stock = median(row["total_ms"] for row in groups[graph, kernel, "stock", workers])
+        else:
+            stock = stock_medians[graph, kernel, workers]
+        result = {"graph": graph, "kernel": kernel, "mode": mode, "workers": workers,
                "median_ms": f"{center:.6f}", "iqr_ms": f"{q3 - q1:.6f}",
                "block1_median_ms": f"{median(times[:8]):.6f}",
                "block2_median_ms": f"{median(times[8:]):.6f}",
-               "speedup_over_gap": "" if mpi else f"{base / center:.6f}",
-               "speedup_over_mpi_1": f"{base / center:.6f}" if mpi else ""}
+               "speedup_over_gap": f"{stock / center:.6f}",
+               "speedup_over_mpi_1": "", "setup_median_ms": "", "setup_iqr_ms": "",
+               "solve_median_ms": "", "solve_iqr_ms": "", "solve_speedup_over_gap": ""}
+        if mpi:
+            one_rank = median(row["total_ms"] for row in groups[graph, kernel, mode, 1])
+            result["speedup_over_mpi_1"] = f"{one_rank / center:.6f}"
+            for phase in ("setup", "solve"):
+                phase_times = [row[f"{phase}_ms"] for row in group]
+                lo, phase_center, hi = quantiles(phase_times, method="inclusive")
+                result[f"{phase}_median_ms"] = f"{phase_center:.6f}"
+                result[f"{phase}_iqr_ms"] = f"{hi - lo:.6f}"
+            result["solve_speedup_over_gap"] = f"{stock / median(row['solve_ms'] for row in group):.6f}"
+        yield result
+
+
+def record_mpi_trials(trials, graph, kernel, mode, ranks, block, rows):
+    for row in rows:
+        total, setup, solve = (float(row[name]) for name in ("total_ms", "setup_ms", "solve_ms"))
+        if not (all(math.isfinite(t) and t > 0.0 for t in (total, setup, solve))
+                and max(setup, solve) <= total):
+            raise ValueError(f"Invalid MPI phase duration for {graph['graph']} {kernel}: {row}")
+        trials.append({"graph": graph["graph"], "kernel": kernel, "mode": mode, "workers": ranks,
+                       "block": block, "trial": int(row["trial"]), "total_ms": total,
+                       "iterations": row["iterations"], "setup_ms": setup, "solve_ms": solve})
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", help="Path to the built executables inside the cluster")
-    parser.add_argument("--results", type=Path, default=Path("results/gap_v1"))
-    parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--results", type=Path)
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument("--verify-only", action="store_true")
+    mode_group.add_argument("--mpi-only", action="store_true")
     args = parser.parse_args()
+    stock_medians = None
+    if args.mpi_only:
+        args.results = args.results or Path("results/gap_v1_mpi_phases")
+        if args.results.resolve() == Path("results/gap_v1").resolve():
+            parser.error("--mpi-only requires a separate results directory")
+        archived = Path(__file__).resolve().parent.parent / "results/gap_v1/summary.csv"
+        with archived.open(newline="", encoding="ascii") as source:
+            stock_medians = {(row["graph"], row["kernel"], int(row["workers"])): float(row["median_ms"])
+                             for row in csv.DictReader(source) if row["mode"] == "stock"}
+    else:
+        args.results = args.results or Path("results/gap_v1")
     graphs = load_inputs()
-    check_fixtures(args.stage)
+    if not args.mpi_only:
+        check_fixtures(args.stage)
     if args.verify_only:
         graphs = graphs[:1]
     else:
@@ -189,7 +231,7 @@ def main():
         path = f"/data/{graph['graph']}.el"
         for kernel in MPI_BACKENDS:
             modes = modes_for(kernel)
-            for threads in THREADS:
+            for threads in (() if args.mpi_only else THREADS):
                 pr_rounds = None
                 for mode in modes:
                     _, rounds, count, residual = gap_run(args.stage, kernel, mode, graph, path,
@@ -222,14 +264,14 @@ def main():
                                              "residual": rows[-1]["residual"] if kernel == "pr" else None,
                                              "verified": "PASS"})
                     if not args.verify_only:
-                        record_trials(trials, graph, kernel, mode, ranks, block,
-                                      [float(r["total_ms"]) for r in rows], [r["iterations"] for r in rows])
-            print(f"Verified {graph['graph']} {kernel} across OpenMP threads and MPI ranks.", flush=True)
+                        record_mpi_trials(trials, graph, kernel, mode, ranks, block, rows)
+            workers = "MPI ranks" if args.mpi_only else "OpenMP threads and MPI ranks"
+            print(f"Verified {graph['graph']} {kernel} across {workers}.", flush=True)
         if not args.verify_only:
             write_csv(args.results / "inputs.csv", graphs)
             write_csv(args.results / "verification.csv", verification)
             write_csv(args.results / "trials.csv", trials)
-            write_csv(args.results / "summary.csv", list(summarize(trials)))
+            write_csv(args.results / "summary.csv", list(summarize(trials, stock_medians)))
 
 
 if __name__ == "__main__":

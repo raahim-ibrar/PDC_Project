@@ -8,7 +8,7 @@ Scott Beamer, Krste Asanović, and David A. Patterson, [The GAP Benchmark Suite]
 
 ### Abstract
 
-We optimized PageRank, Weakly Connected Components, and Triangle Counting directly in GAP v1.0, the release cited by the paper. We compared each patch with the unmodified OpenMP kernel under matched conditions on four GAP-generated graphs. PageRank reached **1.17×** on Kron 14 at 2 threads (2.365 to 2.025 ms). Components reached **1.06×** on Kron 16 at 2 threads (6.255 to 5.880 ms). Triangles reached **1.14×** on Urand 16 at 4 threads (43.785 to 38.515 ms). We also implemented and measured all three kernels with MPI on four containers.
+We optimized PageRank, Weakly Connected Components, and Triangle Counting directly in GAP v1.0, the release cited by the paper. We compared each patch with the unmodified OpenMP kernel under matched conditions on four GAP-generated graphs. PageRank reached **1.17×** on Kron 14 at 2 threads (2.365 to 2.025 ms). Components reached **1.06×** on Kron 16 at 2 threads (6.255 to 5.880 ms). Triangles reached **1.14×** on Urand 16 at 4 threads (43.785 to 38.515 ms). We also compared the MPI implementations with unmodified GAP at equal worker counts. MPI was faster in 5 of 36 comparisons by solve time and 2 by total time.
 
 ### Graph problems and scope
 
@@ -67,7 +67,7 @@ An AMD Ryzen 9 6900HX PC with eight physical cores hosted four Ubuntu 24.04 cont
 
 ### Measurements and correctness
 
-OpenMP uses 1, 2, 4, and 8 threads with fixed-size teams pinned to cores. MPI uses 1, 2, and 4 ranks. Each configuration uses two blocks of eight trials with one discarded warm-up per block. The OpenMP variant order and MPI rank-count order reverse in the second blocks. GAP's timer includes patch setup and excludes graph loading and verification. The matrix contains 148 configurations and 2,368 measured trials.
+OpenMP uses 1, 2, 4, and 8 threads with fixed-size teams pinned to cores. MPI uses 1, 2, and 4 ranks. Each configuration uses two blocks of eight trials with one discarded warm-up per block. The OpenMP variant order and MPI rank-count order reverse in the second blocks. GAP's timer includes patch setup and excludes graph loading and verification. The original matrix contains 148 configurations and 2,368 measured trials. Phase timing repeats the 36 MPI configurations only, yielding 576 additional measured trials.
 
 GAP's original verifier passed for all three kernels, builds, and thread counts, including the PageRank control. The 3-cycle produced one component and one triangle. A skewed fixture with isolates produced six components and two triangles. The timed Connected Components runs were also verified. All MPI trials use independent project verifiers. Component and triangle counts were exact. PageRank used 0.85 damping, a 1,000-iteration cap, and a residual below 1e-4 in both tools. The GAP schedules also matched iteration counts. [Verification data](results/gap_v1/verification.csv)
 
@@ -100,36 +100,53 @@ Table 2. Median milliseconds, GAP → patched (speedup). The full 1- to 8-thread
 
 The stock v1.0 PageRank loop already offers many 64-vertex chunks, so it can keep multiple threads busy even on the smaller graphs. Connected Components edge counts estimate scanning work, while the number of successful hooks and convergence rounds can vary with thread ordering. Triangle Counting saves scans on skewed pairs but still pays for prefix preparation and checks on every graph.
 
-## Distributed implementations with MPI
+## MPI against unmodified GAP
 
-Each rank owns contiguous CSR rows. PageRank exchanges contributions using MPI_Allgatherv and combines convergence and dangling-mass reductions. Connected Components exchanges changed labels only with ranks that subscribed to them. Triangle Counting requests remote forward rows in batches, then sums local triangle counts with a reduction.
+Each rank owns contiguous CSR rows. PageRank exchanges contributions each round. Connected Components sends changed labels to subscribers. Triangle Counting fetches forward rows in batches and reduces the local counts.
 
-| Graph | Kernel | GAP 4T | MPI 1R | MPI 2R | MPI 4R | Speedup / eff. |
-| --- | --- | --- | --- | --- | --- | --- |
-| Kron 14 | PageRank | 1.160 | 4.171 | 3.725 | 3.983 | 1.05× / 26% |
-| Kron 14 | Components | 0.785 | 53.048 | 67.226 | 62.345 | 0.85× / 21% |
-| Kron 14 | Triangles | 16.310 | 173.199 | 166.369 | 118.631 | 1.46× / 36% |
-| Urand 14 | PageRank | 1.055 | 3.015 | 3.235 | 3.859 | 0.78× / 20% |
-| Urand 14 | Components | 0.850 | 68.683 | 78.157 | 79.142 | 0.87× / 22% |
-| Urand 14 | Triangles | 8.240 | 77.292 | 81.782 | 73.891 | 1.05× / 26% |
-| Kron 16 | PageRank | 5.475 | 21.221 | 13.852 | 11.742 | 1.81× / 45% |
-| Kron 16 | Components | 4.095 | 263.476 | 286.757 | 289.454 | 0.91× / 23% |
-| Kron 16 | Triangles | 103.360 | 1188.372 | 1114.393 | 819.159 | 1.45× / 36% |
-| Urand 16 | PageRank | 4.025 | 16.127 | 12.861 | 15.901 | 1.01× / 25% |
-| Urand 16 | Components | 2.990 | 324.248 | 357.995 | 362.961 | 0.89× / 22% |
-| Urand 16 | Triangles | 43.785 | 347.624 | 378.221 | 352.493 | 0.99× / 25% |
+| Graph | Kernel | 1T / 1R | 2T / 2R | 4T / 4R |
+| --- | --- | --- | --- | --- |
+| Kron 14 | PageRank | 4.660 / 3.978 / 4.136<br>1.17× / 1.13× | 2.365 / 2.727 / 3.416<br>0.87× / 0.69× | 1.160 / 2.532 / 3.649<br>0.46× / 0.32× |
+| Kron 14 | Components | 2.310 / 3.781 / 56.720<br>0.61× / 0.04× | 1.560 / 9.559 / 75.388<br>0.16× / 0.02× | 0.785 / 6.651 / 62.634<br>0.12× / 0.01× |
+| Kron 14 | Triangles | 61.720 / 134.303 / 174.343<br>0.46× / 0.35× | 31.055 / 123.938 / 156.930<br>0.25× / 0.20× | 16.310 / 74.256 / 103.154<br>0.22× / 0.16× |
+| Urand 14 | PageRank | 3.355 / 3.141 / 3.508<br>1.07× / 0.96× | 1.745 / 2.530 / 3.452<br>0.69× / 0.51× | 1.055 / 3.192 / 4.930<br>0.33× / 0.21× |
+| Urand 14 | Components | 2.660 / 3.894 / 73.164<br>0.68× / 0.04× | 1.810 / 10.677 / 81.723<br>0.17× / 0.02× | 0.850 / 10.755 / 88.966<br>0.08× / 0.01× |
+| Urand 14 | Triangles | 30.980 / 30.172 / 79.597<br>1.03× / 0.39× | 15.705 / 39.493 / 84.763<br>0.40× / 0.19× | 8.240 / 32.364 / 80.449<br>0.25× / 0.10× |
+| Kron 16 | PageRank | 20.795 / 19.049 / 20.738<br>1.09× / 1.00× | 10.935 / 11.848 / 14.332<br>0.92× / 0.76× | 5.475 / 9.686 / 12.597<br>0.57× / 0.43× |
+| Kron 16 | Components | 9.430 / 16.667 / 273.451<br>0.57× / 0.03× | 6.255 / 31.345 / 296.230<br>0.20× / 0.02× | 4.095 / 24.802 / 304.566<br>0.17× / 0.01× |
+| Kron 16 | Triangles | 398.410 / 1046.129 / 1225.226<br>0.38× / 0.33× | 199.895 / 1020.571 / 1181.717<br>0.20× / 0.17× | 103.360 / 722.624 / 896.546<br>0.14× / 0.12× |
+| Urand 16 | PageRank | 14.870 / 17.018 / 19.523<br>0.87× / 0.76× | 7.820 / 11.124 / 14.544<br>0.70× / 0.54× | 4.025 / 11.166 / 16.714<br>0.36× / 0.24× |
+| Urand 16 | Components | 10.765 / 16.486 / 340.293<br>0.65× / 0.03× | 5.965 / 47.350 / 385.564<br>0.13× / 0.02× | 2.990 / 45.955 / 391.186<br>0.07× / 0.01× |
+| Urand 16 | Triangles | 138.615 / 134.253 / 347.571<br>1.03× / 0.40× | 66.510 / 195.996 / 393.065<br>0.34× / 0.17× | 43.785 / 159.594 / 367.943<br>0.27× / 0.12× |
 
-Table 3. Median ms. T denotes threads and R denotes ranks. The final column measures scaling from 1 to 4 MPI ranks and divides speedup by 4 for efficiency. The GAP column gives the paper's implementation on the same edges.
+Table 3. Each cell gives stock GAP / MPI solve / MPI total in median ms, then GAP ÷ MPI solve / GAP ÷ MPI total. T is OpenMP threads and R is MPI ranks. Ratios above 1 favor MPI. [Matched comparisons CSV](results/gap_v1_mpi_phases/comparison.csv)
 
 ### Timing boundaries
 
-The MPI trials time preparation, partitioning, distribution, computation, and communication and report the slowest rank. GAP starts with a graph loaded into CSR. The two elapsed-time columns therefore capture different setup boundaries. The Connected Components comparison also spans two algorithms. MPI propagates minimum labels across edges, while GAP hooks and compresses roots with Shiloach–Vishkin. MPI ranks use separate containers on one host, where processor cores, caches, and memory bandwidth are shared.
+Stock GAP starts with loaded CSR. MPI setup covers rank-0 graph preparation, partitioning and distribution. Solve starts after a barrier and includes kernel communication and result collection. Total spans setup, the barrier and solve. Each time is the maximum across ranks. The phase maxima can come from different ranks. Graph loading and verification are outside the MPI timers.
 
-Four ranks lowered the median relative to one rank in 6 of 12 cases. Each PageRank round exchanges contributions, and Connected Components needs label exchanges until convergence. Triangle Counting trades communication for access to remote adjacency rows. These costs matter when the graph is small or the local work is uneven.
+12 of 36 new total medians differed from the archived total by more than the larger IQR. The new total includes the inserted phase barrier. [Sanity check](results/gap_v1_mpi_phases/sanity.csv) · [Secondary one-rank scaling and phase IQRs](results/gap_v1_mpi_phases/summary.csv)
 
-## Controls, limitations, and conclusions
+## Best times and limitations
 
-### Isolating the PageRank change
+| Graph | Kernel | Stock GAP | MPI solve | MPI total | GAP / MPI (S / T) |
+| --- | --- | --- | --- | --- | --- |
+| Kron 14 | PageRank | 0.775 (8T) | 2.532 (4R) | 3.416 (2R) | 0.31× / 0.23× |
+| Kron 14 | Components | 0.550 (8T) | 3.781 (1R) | 56.720 (1R) | 0.15× / 0.01× |
+| Kron 14 | Triangles | 10.680 (8T) | 74.256 (4R) | 103.154 (4R) | 0.14× / 0.10× |
+| Urand 14 | PageRank | 0.590 (8T) | 2.530 (2R) | 3.452 (2R) | 0.23× / 0.17× |
+| Urand 14 | Components | 0.520 (8T) | 3.894 (1R) | 73.164 (1R) | 0.13× / 0.01× |
+| Urand 14 | Triangles | 4.325 (8T) | 30.172 (1R) | 79.597 (1R) | 0.14× / 0.05× |
+| Kron 16 | PageRank | 3.320 (8T) | 9.686 (4R) | 12.597 (4R) | 0.34× / 0.26× |
+| Kron 16 | Components | 2.340 (8T) | 16.667 (1R) | 273.451 (1R) | 0.14× / 0.01× |
+| Kron 16 | Triangles | 61.280 (8T) | 722.624 (4R) | 896.546 (4R) | 0.08× / 0.07× |
+| Urand 16 | PageRank | 2.550 (8T) | 11.124 (2R) | 14.544 (2R) | 0.23× / 0.18× |
+| Urand 16 | Components | 2.035 (8T) | 16.486 (1R) | 340.293 (1R) | 0.12× / 0.01× |
+| Urand 16 | Triangles | 19.050 (8T) | 134.253 (1R) | 347.571 (1R) | 0.14× / 0.05× |
+
+Table 4. Lowest median ms over GAP’s 1/2/4/8 threads and MPI’s 1/2/4 ranks. Solve and total pick the fastest rank count separately. S / T gives the two ratios.
+
+### PageRank scheduling control
 
 | Graph | Threads | Unmodified GAP | Equal vertices | Edge-balanced |
 | --- | --- | --- | --- | --- |
@@ -142,21 +159,17 @@ Four ranks lowered the median relative to one rank in 6 of 12 cases. Each PageRa
 | Urand 16 | 4 | 4.025 | 4.290 | 6.260 |
 | Urand 16 | 8 | 2.550 | 3.275 | 3.310 |
 
-Table 4. Median milliseconds. The equal-vertex case uses the patch's OpenMP team structure and divides the pull loop by vertex counts.
+Table 5. Median ms. Both modified modes use one OpenMP team for both loops.
 
-Edge-balanced range assignment lowered the median compared with equal vertices in 14 of 16 cases. The equal-vertex control was slower than unmodified GAP in 11 of 16 cases. At eight threads both changed variants were slower on all four graphs. Their comparisons with stock GAP combine two effects, using fixed ranges and using one OpenMP team for both loops. The comparison between the two variants isolates the effect of edge weighting within that shared structure.
+Edge-balanced range assignment lowered the median compared with equal vertices in 14 of 16 cases. The equal-vertex control was slower than unmodified GAP in 11 of 16 cases. The control isolates edge weighting within the shared fixed-range team structure.
 
-On Kron 16, scaling within the patched code from 1 to 8 threads gave PageRank 5.23× (65%), Components 4.19× (52%), Triangles 6.56× (82%). The percentages divide scaling speedup by 8.
+### Interpretation and limits
 
-### Limitations
+At scales 14 and 16, MPI communication can dominate short kernels. The four containers share one PC’s cores, caches and bandwidth. PageRank uses collectives per round. MPI Components propagates labels across edges and can need more rounds than GAP’s Shiloach–Vishkin. On Kron 16 at four workers, the medians were 6 MPI rounds and 3 GAP rounds. Triangle Counting pays for remote rows inside its solve.
 
-These experiments use smaller synthetic graphs and a single physical machine. PageRank's graph compaction removes dangling vertices. GAP's timed PageRank and Components calls include their original progress output. The Connected Components patch retains upstream unsynchronized parent and convergence accesses. The correctness checks cover the outputs on the tested graphs.
+Rank 0 initially holds the full graph. PageRank and Components retain vertex-length arrays per rank. These are scaled synthetic inputs, and compaction removes dangling vertices. The GAP Components patch inherits unsynchronized parent updates.
 
-MPI distributes adjacency rows after rank 0 loads and prepares the full graph. The initial graph must fit in rank 0's memory. PageRank contributions and Connected Components labels also use vertex-length arrays on every rank.
-
-### Conclusion
-
-The direct comparisons use the paper's release as the denominator for OpenMP speedup. The MPI experiments measure the performance of distributing the same graph workloads. The recorded medians, trial blocks, and verifiers support the improvements and regressions reported for this configuration. [Raw measured trials](results/gap_v1/trials.csv)
+MPI beat stock GAP in 5 of 36 matched solve comparisons (all at one rank) and 2 using total time. Best stock GAP beat best MPI solve in 12 of 12 graph/kernel pairs. [Raw MPI trials](results/gap_v1_mpi_phases/trials.csv)
 
 ## References and reproduction
 
@@ -175,9 +188,8 @@ The direct comparisons use the paper's release as the denominator for OpenMP spe
 Follow the [GAP v1.0 guide](GAP_V1.md) for the source archive, graph generation, compiler flags, and full run. In the existing project workspace, the commands below use the pinned archive and verified inputs on the project's four-container cluster.
 
 ```sh
-sh scripts/run_gap_v1.sh gap-v1-source.tar.gz --verify-only
-sh scripts/run_gap_v1.sh gap-v1-source.tar.gz \
-  --results results/gap_v1_reproduction
+sh scripts/run_gap_v1.sh gap-v1-source.tar.gz --mpi-only \
+  --results results/gap_v1_mpi_phases_reproduction
 ```
 
 The benchmark saves graph hashes, the verification results, each measured trial, and a summary of medians, IQRs, per-block medians, and speedup. [Input manifest](results/gap_v1/inputs.csv) · [Summary](results/gap_v1/summary.csv)

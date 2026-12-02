@@ -256,6 +256,8 @@ struct Measurement {
     double total_ms = 0.0;
     double imbalance = 0.0;
     std::uint64_t label_payload = 0;
+    double setup_ms = 0.0;
+    double solve_ms = 0.0;
 };
 
 Measurement run_local_trial(const Options& options, const Graph& input) {
@@ -279,10 +281,23 @@ Measurement run_mpi_trial(const Options& options, const Graph& input, int rank) 
     Graph converted;
     const auto& graph = rank == 0 ? prepare_graph(options, input, converted) : input;
     const auto dist = distribute(graph, rank, options.workers, balanced, pagerank);
+    const double setup_end = MPI_Wtime();
+    MPI_Barrier(MPI_COMM_WORLD);
+    const double solve_start = MPI_Wtime();
     result.answer = solve_distributed(options, dist);
-    const double local_ms = (MPI_Wtime() - start) * 1000.0;
+    const double finish = MPI_Wtime();
+    // The full interval includes the phase barrier. Neither phase timer does.
+    const double local_times[] = {
+        (finish - start) * 1000.0,
+        (setup_end - start) * 1000.0,
+        (finish - solve_start) * 1000.0,
+    };
+    double max_times[3]{};
     // The slowest rank determines when the distributed trial is finished.
-    MPI_Reduce(&local_ms, &result.total_ms, 1, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+    MPI_Reduce(local_times, max_times, 3, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+    result.total_ms = max_times[0];
+    result.setup_ms = max_times[1];
+    result.solve_ms = max_times[2];
 
     // These diagnostic reductions are outside the measured time.
     if (pagerank) {
@@ -330,7 +345,13 @@ void verify_and_print(const Options& options, const Input& input, const Measurem
         std::cout << options.name << ',' << options.backend.name << ',' << options.workers << ','
                   << input.graph.out_degree.size() << ',' << input.graph.source.size() << ','
                   << trial << ',' << measurement.total_ms << ',' << iterations << ',' << residual << ','
-                  << count << ',' << measurement.imbalance << ',' << measurement.label_payload << '\n';
+                  << count << ',' << measurement.imbalance << ',' << measurement.label_payload << ',';
+        if (options.backend.execution == Execution::mpi) {
+            std::cout << measurement.setup_ms << ',' << measurement.solve_ms;
+        } else {
+            std::cout << ',';
+        }
+        std::cout << '\n';
     }
 }
 
@@ -340,7 +361,8 @@ void benchmark(const Options& options, bool distributed, int rank) {
     if (rank == 0) {
         std::cout << std::setprecision(12)
                   << "kernel,backend,workers,vertices,input_csr_edges,trial,total_ms,iterations,"
-                     "residual,result_count,estimated_rank_work_max_over_mean,label_payload_ints\n";
+                     "residual,result_count,estimated_rank_work_max_over_mean,label_payload_ints,"
+                     "setup_ms,solve_ms\n";
     }
     // Trial zero is a warm-up. Verify it too, but only print the measured trials.
     for (std::int64_t sample = 0; sample <= options.trials; ++sample) {
