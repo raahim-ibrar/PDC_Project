@@ -2,13 +2,15 @@
 
 CS-3006, Section B, Paper 5. Raahim Ibrar (23i-0612), Talal Shahid (23i-0594), and Ibrahim Babar (23i-0040).
 
-We use the paper’s unmodified GAP v1.0 OpenMP code as the performance baseline for both contributions. The [OpenMP patch](experiments/gap_v1/kernels.patch) modifies GAP directly. The MPI implementation in [graphbench.cpp](PDC_Project/graphbench.cpp) solves the same three problems across four Docker containers on one PC. The independent serial solvers verify results.
+We use the paper’s unmodified GAP v1.0 OpenMP code as the performance baseline for both contributions. The main contribution is a hybrid MPI+OpenMP implementation of the three kernels in [distributed.hpp](PDC_Project/distributed.hpp), run through [graphbench.cpp](PDC_Project/graphbench.cpp) across four Docker containers on one PC. MPI ranks own contiguous CSR rows, an OpenMP team inside each rank processes them, and only the main thread calls MPI (`MPI_THREAD_FUNNELED`). The secondary contribution is the [OpenMP patch](experiments/gap_v1/kernels.patch) to GAP's own kernels. The independent serial solvers verify results.
 
-| Kernel | Change to GAP v1.0 | MPI implementation |
+| Kernel | Hybrid MPI+OpenMP backend (one thread per rank gives the R×1 version) | Change to GAP v1.0 |
 |---|---|---|
-| PageRank (`pr`) | Reuse an OpenMP team and balance contiguous pull rows by incoming CSR work. | `mpi-fused` partitions pull rows, exchanges rank contributions, and combines the two per-round reductions. |
-| Weakly Connected Components (`cc`) | Balance the row scans in Shiloach–Vishkin root hooking. | `mpi-sparse` propagates labels and sends changes to ranks that requested them. |
-| Triangle Counting (`tc`) | Cache eligible neighbor prefixes and use binary search for highly unequal prefixes. | `mpi-adaptive` batches remote forward-row requests and chooses merge or binary search for each intersection. |
+| PageRank (`pr`) | `mpi-fused-hybrid`: gather rank contributions, then threads pull owned rows with a reduction on the error and dangling mass. R×1: `mpi-fused`. | Four edge-balanced pull ranges per thread (`GAP_PR_RANGES_PER_THREAD`), handed out with `schedule(dynamic, 1)`. |
+| Weakly Connected Components (`cc`) | `mpi-sparse-hybrid`: threads read the previous round's labels and write a separate next-label array, record changed vertices per thread, and the main thread sends changes to subscribing ranks. R×1: `mpi-sparse`. | Balance the row scans in Shiloach–Vishkin root hooking. |
+| Triangle Counting (`tc`) | `mpi-adaptive-hybrid`: fetch remote forward rows once, then threads count rows with `schedule(dynamic, 64)` and a reduction. R×1: `mpi-adaptive`. | Cache eligible neighbor prefixes and use binary search for highly unequal prefixes. |
+
+The hybrid team size follows `OMP_NUM_THREADS`. This includes `mpi-fused-hybrid`, which previously fixed two threads per rank: set `OMP_NUM_THREADS=2` to reproduce its archived two-thread results. The older `mpi-degree-hybrid` triangle variant keeps its fixed two threads.
 
 See the [technical report](REPORT.md) for results and limitations, and [GAP_V1.md](GAP_V1.md) for the full experiment protocol.
 
@@ -53,6 +55,16 @@ docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 
 python3 scripts/benchmark_cluster.py --verify-only
 ```
 
+The hybrid backends take the per-rank thread count from the environment. These run the same three fixtures with 4 ranks × 2 threads:
+
+```sh
+docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench pr /data/cycle.txt mpi-fused-hybrid 4 1
+docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench cc /data/triangles.txt mpi-sparse-hybrid 4 1
+docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench tc /data/triangles.txt mpi-adaptive-hybrid 4 1
+```
+
+`benchmark_cluster.py --verify-only` also runs every hybrid backend at 1, 2 and 4 ranks with 1 and 2 threads. Pass `--app PATH` to check a graphbench build other than the one in the image.
+
 | Run | Expected answer | Field to check in the CSV output |
 |---|---|---|
 | PR on [cycle.txt](data/cycle.txt) | The three vertices each have PageRank 1/3. | `residual` is zero or within the verifier tolerance. The CLI emits the residual instead of individual scores. |
@@ -85,13 +97,23 @@ for scale in (14, 16):
 PY
 ```
 
-Download the paper’s v1.0 baseline archive. The first run builds and verifies the programs. The next two commands reproduce the full matrix and the MPI phase-timing repeat in separate output folders.
+Download the paper’s v1.0 baseline archive. The first run builds and verifies the programs. The next commands reproduce the full matrix, the MPI phase-timing repeat (the R×1 points), and the PageRank-only re-run of the current patch, each in a separate output folder.
 
 ```sh
 curl -fL https://codeload.github.com/sbeamer/gapbs/tar.gz/e767504cd438e4e9fb53adc892af5d156556df22 -o /tmp/noxans-gap-v1.tar.gz
 sh scripts/run_gap_v1.sh /tmp/noxans-gap-v1.tar.gz --verify-only
 sh scripts/run_gap_v1.sh /tmp/noxans-gap-v1.tar.gz --results results/gap_v1_reproduction
 sh scripts/run_gap_v1.sh /tmp/noxans-gap-v1.tar.gz --mpi-only --results results/gap_v1_mpi_phases_reproduction
+sh scripts/run_gap_v1.sh /tmp/noxans-gap-v1.tar.gz --kernels pr --no-mpi --results results/gap_v1_pr_overdecomp_reproduction
+```
+
+`--kernels` takes a comma-separated subset of `pr,cc,tc` and `--no-mpi` skips the MPI runs.
+
+The [hybrid runner](scripts/run_gap_v1_hybrid.sh) compiles graphbench from this checkout into a temporary folder on all four nodes, so the installed image is left unchanged. It runs the fixture suite, checks all four inputs at every configuration, repeats the 4×2 Components hybrid five times per graph, then times 1×2, 2×2, 4×2 and 2×4 (ranks × threads) with two blocks of eight trials:
+
+```sh
+sh scripts/run_gap_v1_hybrid.sh --verify-only
+sh scripts/run_gap_v1_hybrid.sh --results results/gap_v1_hybrid_reproduction
 ```
 
 Run from the workspace containing `cluster/`, `data/`, and the `results/gap_reference/` manifests. If the checkout lives elsewhere, give `run_gap_v1.sh` its absolute path in that checkout. The runner starts and stops the cluster each time. It writes input hashes, verification records, raw trials, and medians and IQRs. Both timed runs use two blocks of eight trials with one discarded warm-up per block. The MPI-only repeat uses the checked-in stock GAP medians. See [GAP_V1.md](GAP_V1.md) for settings, comparison formulas, and results. Run `python3 scripts/check_report.py` to check the report against the checked-in CSVs without running any benchmarks.
@@ -104,4 +126,4 @@ The archived Windows-only demo uses Visual Studio with C++ v145. From a Develope
 
 ## Attribution
 
-Scott Beamer, Krste Asanović, and David A. Patterson supplied the reference kernels, graph definitions, and generators. We use [GAP v1.0 at e767504](https://github.com/sbeamer/gapbs/commit/e767504cd438e4e9fb53adc892af5d156556df22) under the [GAP license](experiments/gap_v1/LICENSE-GAP), and generated the Kron and Urand inputs with the converter at `941462c`. GAP’s legacy PageRank code informed the separately written Noxans implementation. [VEBO](https://arxiv.org/abs/1806.06576) is related work on balancing vertices and edges. OpenAI Codex assisted with drafting, implementation, validation, and preparing the report and slides. [The GAP Benchmark Suite](https://arxiv.org/abs/1508.03619)
+Scott Beamer, Krste Asanović, and David A. Patterson supplied the reference kernels, graph definitions, and generators. We use [GAP v1.0 at e767504](https://github.com/sbeamer/gapbs/commit/e767504cd438e4e9fb53adc892af5d156556df22) under the [GAP license](experiments/gap_v1/LICENSE-GAP), and generated the Kron and Urand inputs with the converter at `941462c`. GAP’s legacy PageRank code informed the separately written Noxans implementation. [VEBO](https://arxiv.org/abs/1806.06576) is related work on balancing vertices and edges. OpenAI Codex and Anthropic's Claude Code assisted with drafting, implementation, validation, and preparing the report and slides. Claude Code wrote the hybrid Components and Triangles backends, the PageRank v2 patch, and their runners under the team's direction. [The GAP Benchmark Suite](https://arxiv.org/abs/1508.03619)
