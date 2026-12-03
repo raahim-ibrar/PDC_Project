@@ -20,6 +20,7 @@ THREADS = (1, 2, 4, 8)
 RANKS = (1, 2, 4)
 MPI_BACKENDS = {"pr": "mpi-fused", "cc": "mpi-sparse", "tc": "mpi-adaptive"}
 TOLERANCE = "1e-4"
+TIMEOUT = 300  # seconds per cluster launch; larger inputs may raise it
 PASSES = re.compile(r"^Verification:\s+(PASS|FAIL)[ \t]*$", re.MULTILINE)
 ROUNDS = re.compile(r"^\s*(\d+)\s+[0-9]+\.[0-9]+[ \t]*$", re.MULTILINE)
 HOOKING = re.compile(r"^Shiloach-Vishkin took (\d+) iterations$", re.MULTILINE)
@@ -29,7 +30,7 @@ COUNTS = {"cc": r"^There are (\d+) components$", "tc": r"^(\d+) triangles$"}
 
 def run_node(command, *, input_text=None):
     return subprocess.run(COMPOSE + command, input=input_text, text=True, check=True,
-                          stdout=subprocess.PIPE, timeout=300).stdout
+                          stdout=subprocess.PIPE, timeout=TIMEOUT).stdout
 
 
 def gap_command(stage, kernel, mode, path, workers, trials, verify):
