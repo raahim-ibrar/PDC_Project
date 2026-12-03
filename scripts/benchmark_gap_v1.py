@@ -206,7 +206,16 @@ def main():
     mode_group = parser.add_mutually_exclusive_group()
     mode_group.add_argument("--verify-only", action="store_true")
     mode_group.add_argument("--mpi-only", action="store_true")
+    # Optional filters for focused reruns, e.g. --kernels pr --no-mpi.
+    parser.add_argument("--kernels", default=",".join(MPI_BACKENDS),
+                        help="Comma-separated subset of pr,cc,tc (default: all)")
+    parser.add_argument("--no-mpi", action="store_true", help="Skip the MPI runs")
     args = parser.parse_args()
+    kernels = args.kernels.split(",")
+    if not kernels or any(kernel not in MPI_BACKENDS for kernel in kernels):
+        parser.error("--kernels takes a comma-separated subset of pr,cc,tc")
+    if args.mpi_only and args.no_mpi:
+        parser.error("--mpi-only and --no-mpi cannot be combined")
     stock_medians = None
     if args.mpi_only:
         args.results = args.results or Path("results/gap_v1_mpi_phases")
@@ -229,7 +238,7 @@ def main():
     trials, verification = [], []
     for graph in graphs:
         path = f"/data/{graph['graph']}.el"
-        for kernel in MPI_BACKENDS:
+        for kernel in kernels:
             modes = modes_for(kernel)
             for threads in (() if args.mpi_only else THREADS):
                 pr_rounds = None
@@ -254,7 +263,7 @@ def main():
                             record_trials(trials, graph, kernel, mode, threads, block,
                                           times[1:], rounds[1:])
             mode = MPI_BACKENDS[kernel]
-            for block, order in enumerate((RANKS, RANKS[::-1]), 1):
+            for block, order in enumerate(() if args.no_mpi else (RANKS, RANKS[::-1]), 1):
                 for ranks in order:
                     rows = mpi_run(args.stage, kernel, graph, ranks, 1 if args.verify_only else 8)
                     if block == 1:
@@ -265,7 +274,8 @@ def main():
                                              "verified": "PASS"})
                     if not args.verify_only:
                         record_mpi_trials(trials, graph, kernel, mode, ranks, block, rows)
-            workers = "MPI ranks" if args.mpi_only else "OpenMP threads and MPI ranks"
+            workers = ("MPI ranks" if args.mpi_only else
+                       "OpenMP threads" if args.no_mpi else "OpenMP threads and MPI ranks")
             print(f"Verified {graph['graph']} {kernel} across {workers}.", flush=True)
         if not args.verify_only:
             write_csv(args.results / "inputs.csv", graphs)
