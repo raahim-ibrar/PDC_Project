@@ -1,0 +1,5 @@
+graph,launches,verified_solves,iterations_seen,verified
+gap_kron_16384,5,105,6,PASS
+gap_urand_16384,5,105,5,PASS
+gap_kron_65536,5,105,6,PASS
+gap_urand_65536,5,105,5,PASS
