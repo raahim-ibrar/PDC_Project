@@ -6,7 +6,7 @@ unset DOCKER_HOST DOCKER_CONTEXT
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 revision=e767504cd438e4e9fb53adc892af5d156556df22
 if [ "$#" -lt 1 ]; then
-    echo "Usage: $0 GAP_V1_GITHUB_ARCHIVE [--verify-only | --mpi-only] [--results DIRECTORY]" >&2
+    echo "Usage: $0 GAP_V1_GITHUB_ARCHIVE [--verify-only | --mpi-only] [--kernels pr,cc,tc] [--no-mpi] [--results DIRECTORY]" >&2
     exit 2
 fi
 archive=$1

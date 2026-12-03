@@ -50,16 +50,22 @@
 +#endif  // GAP_EDGE_RANGES_H_
 --- a/src/pr.cc
 +++ b/src/pr.cc
-@@ -10,6 +10,8 @@
+@@ -10,6 +10,14 @@
  #include "command_line.h"
  #include "graph.h"
  #include "pvector.h"
 +#include "edge_ranges.h"
 +#include <omp.h>
++
++// Pull ranges per OpenMP thread. Several smaller edge-balanced ranges per
++// thread let the dynamic schedule absorb uneven per-range cost.
++#ifndef GAP_PR_RANGES_PER_THREAD
++#define GAP_PR_RANGES_PER_THREAD 4
++#endif
  
  
  /*
-@@ -37,19 +39,35 @@
+@@ -37,19 +45,38 @@
    const ScoreT base_score = (1.0f - kDamp) / g.num_nodes();
    pvector<ScoreT> scores(g.num_nodes(), init_score);
    pvector<ScoreT> outgoing_contrib(g.num_nodes());
@@ -80,19 +86,22 @@
 +    #pragma omp parallel reduction(+ : error)
 +    {
 +      if (iter == 0) {
-+        // Build the pull ranges once with the actual OpenMP team size.
++        // Build the pull ranges once from the actual OpenMP team size:
++        // GAP_PR_RANGES_PER_THREAD contiguous ranges per thread.
 +        #pragma omp single nowait
-+        bounds = EdgeBalancedRanges(g, omp_get_num_threads(), [&](NodeID u) {
-+          return g.in_neigh(u).begin();
-+        });
++        bounds = EdgeBalancedRanges(
++            g, GAP_PR_RANGES_PER_THREAD * omp_get_num_threads(),
++            [&](NodeID u) { return g.in_neigh(u).begin(); });
 +      }
 +      #pragma omp for
 +      for (NodeID n=0; n < g.num_nodes(); n++)
 +        outgoing_contrib[n] = scores[n] / g.out_degree(n);
 +      // The implicit barrier publishes both the ranges and the contributions
 +      // from the old scores before the pull updates can begin.
++      // Threads claim one range at a time, so a thread that finishes a
++      // cheap range early takes the next unclaimed one.
 +      const int ranges = static_cast<int>(bounds.size()) - 1;
-+      #pragma omp for schedule(static, 1)
++      #pragma omp for schedule(dynamic, 1)
 +      for (int range=0; range < ranges; range++) {
 +        for (NodeID u=bounds[range]; u < bounds[range+1]; u++) {
 +          ScoreT incoming_total = 0;
