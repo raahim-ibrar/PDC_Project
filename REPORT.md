@@ -19,7 +19,7 @@ GAP defines graph kernels, input generators, reference code, and verification ru
 We build GAP v1.0 ([e767504](https://github.com/sbeamer/gapbs/commit/e767504cd438e4e9fb53adc892af5d156556df22)) unmodified with -O3 -march=native -fopenmp and use its own timer and verifiers. Inputs come from GAP's converter at commit 941462c, compacted to remove isolated vertices; GAP and our programs read the same checksum-verified edge lists. Graphs are undirected and unweighted, stored as compressed sparse row (CSR): one offset array and one flat neighbor array, with every edge stored in both directions.
 
 | Graph | Active vertices | Stored arcs | Components | Triangles |
-| --- | --- | --- | --- | --- |
+| --- | ---: | ---: | ---: | ---: |
 | Kron 14 | 12,553 | 425,860 | 6 | 2,862,425 |
 | Urand 14 | 16,384 | 523,720 | 1 | 5,356 |
 | Kron 16 | 46,715 | 1,819,292 | 14 | 15,656,307 |
@@ -66,7 +66,7 @@ Each patch edits GAP v1.0's own kernels and is compared with the unmodified kern
 **PageRank, v1 → v2.** Version 1 gave each thread one contiguous range balanced by vertices plus incoming arcs, inside one team per round with a barrier after the contribution snapshot. It regressed at 4–8 threads: geometric mean 0.948, worst 0.64×. Our hypothesis was that one static range per thread lost the dynamic balancing GAP gets from schedule(dynamic, 64). Version 2 builds K ranges per thread with the same search and hands them out with schedule(dynamic, 1). We fixed K = 4 from a pilot of K = 4 and 8 on Kron 16 and Urand 16 at 4 and 8 threads, before the full run; K = 4 had the lower median in 3 of the 4 pilot cells. [Pilot trials](results/gap_v1_pr_overdecomp/pilot_k.csv)
 
 | Graph | v1 1T | v1 2T | v1 4T | v1 8T | v2 1T | v2 2T | v2 4T | v2 8T |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Kron 14 | 0.99× | 1.17× | 0.88× | 0.95× | 1.02× | 1.01× | 0.97× | 0.95× |
 | Urand 14 | 1.01× | 0.98× | 0.97× | 0.85× | 1.01× | 1.03× | 1.07× | 0.88× |
 | Kron 16 | 1.01× | 1.06× | 1.07× | 0.84× | 1.01× | 1.39× | 0.93× | 1.01× |
@@ -106,7 +106,7 @@ Table 3. GAP runs the cycle; our programs run both fixtures. [Cycle](data/cycle.
 ### a. Equal cores: threads inside ranks against more ranks
 
 | Kernel | Graph | 4×1 | 2×2 | 4×1 ÷ 2×2 | 2×1 | 1×2 | 2×1 ÷ 1×2 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | PageRank | Kron 14 | 2.532 | 2.155 | 1.18× | 2.727 | 2.180 | 1.25× |
 | PageRank | Urand 14 | 3.192 | 2.026 | 1.58× | 2.530 | 1.710 | 1.48× |
 | PageRank | Kron 16 | 9.686 | 6.705 | 1.44× | 11.848 | 10.011 | 1.18× |
@@ -127,7 +127,7 @@ At four cores, threads inside ranks beat extra ranks for PageRank (1.18–2.01×
 ### b. The R×T sweep against stock GAP at equal workers
 
 | Kernel | Graph | 1×1 | 2×1 | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | PageRank | Kron 14 | 1.17× | 0.87× | 0.46× | 1.09× | 0.54× | **0.28×** | 0.44× |
 | PageRank | Urand 14 | 1.07× | 0.69× | 0.33× | 1.02× | 0.52× | **0.21×** | 0.29× |
 | PageRank | Kron 16 | 1.09× | 0.92× | 0.57× | 1.09× | 0.82× | **0.37×** | 0.52× |
@@ -152,7 +152,7 @@ The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 
 **d. Parallel efficiency.** E = S / P with S = stock GAP's 1-thread median ÷ the measured median and P = total workers; this measures cost against the baseline rather than self-scaling, and is only meaningful because every version solves the same problem on the same input.
 
 | Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |
-| --- | --- | --- | --- | --- | --- | --- |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | PageRank | 71%–78% | 26%–54% | 89%–107% | 41%–78% | 15%–29% | 21%–41% |
 | Components | 50%–66% | 6%–10% | 38%–40% | 6%–8% | 3%–4% | 3%–4% |
 | Triangles | 72%–91% | 14%–24% | 40%–107% | 21%–33% | 15%–21% | 19%–24% |
@@ -162,7 +162,7 @@ Table 6. Efficiency range across the four graphs.
 **e. Patched GAP against stock GAP.**
 
 | Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |
-| --- | --- | --- | --- | --- | --- |
+| --- | --- | ---: | ---: | ---: | ---: |
 | PageRank v1 | archived | 0.948 | 0.64× (Urand 16 4T) | 7 of 16 | 5 of 16 |
 | PageRank v2 | same-session stock | 1.010 | 0.86× (Urand 16 8T) | 10 of 16 | 2 of 16 |
 | Components | archived | 1.011 | 0.92× (Urand 14 4T) | 8 of 16 | 0 of 16 |
