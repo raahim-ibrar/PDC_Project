@@ -116,6 +116,14 @@ sh scripts/run_gap_v1_hybrid.sh --verify-only
 sh scripts/run_gap_v1_hybrid.sh --results results/gap_v1_hybrid_reproduction
 ```
 
+The supplementary scale-18 check uses Kron and Urand inputs at scale 18. These inputs are generated, not included. [generate_gap_scale18.py](scripts/generate_gap_scale18.py) builds them with the same converter (`941462c`, built in node1 at `/tmp/noxans-gapbs`) and pipeline as the main inputs. It records them in their own manifest, [results/gap_v1_scale18/inputs.csv](results/gap_v1_scale18/inputs.csv), which holds each edge list's sha256, so the `results/gap_reference/` manifest is unchanged. The [scale-18 runner](scripts/run_gap_v1_scale18.sh) checks those hashes, verifies all three kernels with stock GAP's verifier and with the hybrid at 4×2. It then times stock GAP at 4 and 8 threads, the hybrid at 2×2, 4×2 and 2×4, and the R×1 backends at 4 ranks, with the same two blocks of eight trials. It writes to `results/gap_v1_scale18/`, so run it in a separate checkout to keep the checked-in results:
+
+```sh
+PYTHONPATH=scripts python3 scripts/generate_gap_scale18.py --manifest results/gap_v1_scale18/inputs.csv
+sh scripts/run_gap_v1_scale18.sh /tmp/noxans-gap-v1.tar.gz --verify-only
+sh scripts/run_gap_v1_scale18.sh /tmp/noxans-gap-v1.tar.gz
+```
+
 Run from the workspace containing `cluster/`, `data/`, and the `results/gap_reference/` manifests. If the checkout lives elsewhere, give `run_gap_v1.sh` its absolute path in that checkout. The runner starts and stops the cluster each time. It writes input hashes, verification records, raw trials, and medians and IQRs. Both timed runs use two blocks of eight trials with one discarded warm-up per block. The MPI-only repeat uses the checked-in stock GAP medians. See [GAP_V1.md](GAP_V1.md) for settings, comparison formulas, and results. Run `python3 scripts/check_report.py` to check the report against the checked-in CSVs without running any benchmarks.
 
 ## Legacy

@@ -145,11 +145,11 @@ Table 5. Stock GAP median at R×T threads ÷ median solve time at R×T. Bold: 4�
 
 The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 of 48, all at 1×2 (PageRank Kron 14 1.09×, PageRank Urand 14 1.02×, Triangles Urand 14 1.04×, PageRank Kron 16 1.09×, Triangles Urand 16 1.03×). At 4×2 against GAP's 8 threads they reached only 0.05–0.37×. GAP is a tuned shared-memory kernel with no messages; our ranks exchange data every round over TCP between containers on the same PC.
 
-## Results (continued), limitations, and conclusion
+## Results (continued) and conclusion
 
-**c. Fewer ranks, more threads.** At eight workers, 2×4 had a lower solve median than 4×2 for PageRank on 4 of 4 graphs and Triangles on 4 of 4, but for Components on 0 of 4 (8 of 12 overall). For Components, the extra threads per rank add little because the exchange dominates.
+**c. Fewer ranks, more threads.** At eight workers, 2×4 had a lower solve median than 4×2 for PageRank on 4 of 4 graphs and Triangles on 4 of 4, but for Components on 0 of 4, where the exchange dominates.
 
-**d. Parallel efficiency.** E = S / P with S = stock GAP's 1-thread median ÷ the measured median and P = total workers; this measures cost against the baseline rather than self-scaling, and is only meaningful because every version solves the same problem on the same input.
+**d. Parallel efficiency.** E = S / P, with S = stock GAP's 1-thread median ÷ the measured median and P = workers: cost against the baseline, not self-scaling.
 
 | Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -168,13 +168,26 @@ Table 6. Efficiency range across the four graphs.
 | Components | archived | 1.011 | 0.92× (Urand 14 4T) | 8 of 16 | 0 of 16 |
 | Triangles | archived | 1.033 | 0.97× (Kron 14 4T) | 14 of 16 | 0 of 16 |
 
-Table 7. Speedup over stock GAP across 4 graphs × 1/2/4/8 threads. Faster counts configurations with a lower patched median.
+Table 7. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
+
+**f. Scale-18 check.** We generated Kron and Urand at scale 18 with the same pipeline (Kron 173,984 active vertices and 7.61M arcs; Urand 262,144 and 8.39M), re-ran stock GAP in the same session, and used the same 2 × 8-trial protocol. PageRank's gap to GAP narrows with size, and 2×2 now beats GAP at 4 threads on Kron 18 (1.17×). The Components and Triangles ratios against GAP are essentially unchanged, so their overhead (label exchange, remote row fetches) scales with the graph, not just on small inputs. Components setup is 88%–91% of its total time.
+
+| Kernel | Graph | 4×1 ÷ 2×2, s16 | 4×1 ÷ 2×2, s18 | GAP 8T ÷ 4×2, s16 | GAP 8T ÷ 4×2, s18 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| PageRank | Kron | 1.44× | 1.56× | 0.37× | 0.55× |
+| PageRank | Urand | 2.01× | 1.94× | 0.30× | 0.47× |
+| Components | Kron | 0.81× | 0.84× | 0.09× | 0.10× |
+| Components | Urand | 0.98× | 0.83× | 0.05× | 0.05× |
+| Triangles | Kron | 1.55× | 1.45× | 0.18× | 0.16× |
+| Triangles | Urand | 1.53× | 1.36× | 0.22× | 0.24× |
+
+Table 8. Solve-time ratios at scale 16 (s16) and 18 (s18); above 1 favors the first term. [Scale-18 summary](results/gap_v1_scale18/summary.csv)
 
 ### 8. Limitations and conclusion
 
-The graphs are small (at most 65,536 vertices), so per-round communication is a large share of every MPI solve. The four containers share one PC's cores, caches, and memory bandwidth, so ranks are not independent machines and every configuration competes for one memory system. Components is communication-bound: label propagation also needs more rounds than GAP's Shiloach–Vishkin. The R×T sweep is compared with archived stock GAP medians, a cross-session comparison; the same-session PageRank re-run showed small drift. Rank 0 still loads the whole graph, and PageRank and Components keep some vertex-length arrays on every rank.
+Graph size alone does not explain the gap to GAP: at scale 18 it narrows only for PageRank. The containers share one PC's cores, caches, and memory bandwidth, so ranks are not independent machines; label propagation needs more rounds than Shiloach–Vishkin; the R×T sweep uses archived GAP medians (small drift in the PageRank re-run); and rank 0 loads the whole graph.
 
-Hybrid MPI+OpenMP is the better way to use a fixed number of cores in our distributed kernels: threads beat the one-thread run at the same rank count in 45 of 48 configurations and beat extra ranks at equal cores for PageRank and Triangles. It does not beat a tuned shared-memory baseline on one machine at these sizes. The direct GAP patches gave small gains for Triangles and Components, and the PageRank iteration recovered most of v1's losses without meeting our 0.90× floor.
+Hybrid MPI+OpenMP is the better use of a fixed core count: threads beat the one-thread run at the same rank count in 45 of 48 configurations and extra ranks at equal cores for PageRank and Triangles, but not a tuned shared-memory baseline on one machine. The GAP patches gained slightly for Triangles, were neutral for Components, and PageRank v2 recovered most of v1's losses but missed our 0.90× floor.
 
 ## References and reproduction
 

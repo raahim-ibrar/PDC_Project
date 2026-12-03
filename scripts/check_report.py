@@ -189,7 +189,7 @@ mentions(f"in {same_ranks} of 48 configurations")
 # 2 x 4 against 4 x 2.
 fewer = {k: sum(hyb(g, k, 2, 4) < hyb(g, k, 4, 2) for g in GRAPHS.values()) for k in KERNELS.values()}
 mentions(f"for PageRank on {fewer['pr']} of 4 graphs and Triangles on {fewer['tc']} of 4, "
-         f"but for Components on {fewer['cc']} of 4 ({sum(fewer.values())} of 12 overall)")
+         f"but for Components on {fewer['cc']} of 4")
 
 # --- Table 6: parallel efficiency, S = stock GAP 1T / time, P = total workers.
 efficiency = []
@@ -222,6 +222,52 @@ for label, kernel, session, speedups in (
 check("Table 7 patched GAP", report_table("| Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |"),
       patch_expected)
 
+# --- Table 8: scale-18 check, solve-time ratios beside scale 16.
+big_rows, big = load("gap_v1_scale18/summary.csv", "graph", "kernel", "ranks", "threads")
+_, big_inputs = load("gap_v1_scale18/inputs.csv", "graph")
+big_checks, _ = load("gap_v1_scale18/verification.csv", "graph", "kernel", "mode")
+check("Scale-18 configurations", len(big_rows), 36)
+check("Scale-18 verification", [r["verified"] for r in big_checks], ["PASS"] * 18)
+big_trials = read_rows(RESULTS / "gap_v1_scale18/trials.csv")
+check("Scale-18 trial count", len(big_trials), 36 * 16)
+big_groups = {}
+for row in big_trials:
+    big_groups.setdefault((row["graph"], row["kernel"], row["ranks"], row["threads"]), []).append(row)
+for key, group in big_groups.items():
+    for phase_name in ("total",) if key[2] == "1" else ("total", "setup", "solve"):
+        times = sorted(float(row[f"{phase_name}_ms"]) for row in group)
+        check(f"Scale-18 {phase_name} median {key}", f"{median(times):.6f}",
+              big[key][f"{phase_name}_median_ms"])
+
+
+def big_solve(graph, kernel, ranks, threads):
+    return float(big[graph, kernel, str(ranks), str(threads)]["solve_median_ms"])
+
+
+def big_gap(graph, kernel, threads):
+    return float(big[graph, kernel, "1", str(threads)]["total_median_ms"])
+
+
+scale18_expected = []
+for name, k in KERNELS.items():
+    for family in ("Kron", "Urand"):
+        g16, g18 = f"gap_{family.lower()}_65536", f"gap_{family.lower()}_262144"
+        scale18_expected.append([name, family, ratio(r1(g16, k, 4) / hyb(g16, k, 2, 2)),
+                                 ratio(big_solve(g18, k, 4, 1) / big_solve(g18, k, 2, 2)),
+                                 ratio(stock(g16, k, 8) / hyb(g16, k, 4, 2)),
+                                 ratio(big_gap(g18, k, 8) / big_solve(g18, k, 4, 2))])
+check("Table 8 scale 18",
+      report_table("| Kernel | Graph | 4×1 ÷ 2×2, s16 | 4×1 ÷ 2×2, s18 | GAP 8T ÷ 4×2, s16 | GAP 8T ÷ 4×2, s18 |"),
+      scale18_expected)
+for g in ("gap_kron_262144", "gap_urand_262144"):
+    row = big_inputs[g,]
+    mentions(f"{int(row['vertices']):,}")
+    mentions(f"{int(row['arcs']) / 1e6:.2f}M")
+mentions(f"2×2 now beats GAP at 4 threads on Kron 18 "
+         f"({ratio(big_gap('gap_kron_262144', 'pr', 4) / big_solve('gap_kron_262144', 'pr', 2, 2))})")
+mentions("Components setup is " + pct_span([float(r["setup_median_ms"]) / float(r["total_median_ms"])
+                                            for r in big_rows if r["kernel"] == "cc" and r["mode"] != "stock"]))
+
 # --- Correctness counts.
 check("GAP study configurations", len(gap_rows), 148)
 check("Hybrid verification", [r["verified"] for r in hybrid_checks.values()], ["PASS"] * 48)
@@ -233,9 +279,10 @@ mentions(f"{solves // 4} verified solves per graph ({solves} in total)")
 if failures:
     print("FAILED", *failures, sep="\n")
     sys.exit(1)
-print("PASS: Tables 1, 2 and 4-7 of REPORT.md match the CSVs "
-      "(inputs, PageRank v1/v2, equal cores, R×T sweep, efficiency, patch summary).")
+print("PASS: Tables 1, 2 and 4-8 of REPORT.md match the CSVs "
+      "(inputs, PageRank v1/v2, equal cores, R×T sweep, efficiency, patch summary, scale 18).")
 print(f"PASS: {len(trials)} hybrid trials reproduce the hybrid summary; "
-      f"{len(raw)} R×1 trials reproduce the phase summary, comparison, best and sanity CSVs.")
-print(f"PASS: 148 GAP study, 48 hybrid and 48 PageRank v2 configurations verified; "
+      f"{len(raw)} R×1 trials reproduce the phase summary, comparison, best and sanity CSVs; "
+      f"{len(big_trials)} scale-18 trials reproduce the scale-18 summary.")
+print(f"PASS: 148 GAP study, 48 hybrid, 48 PageRank v2 and 18 scale-18 configurations verified; "
       f"{solves} CC hybrid stability solves.")
