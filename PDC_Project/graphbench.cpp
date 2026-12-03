@@ -11,7 +11,8 @@ enum class Kernel { pr, cc, tc };
 enum class Execution { serial, openmp, mpi };
 enum class Variant {
     baseline, balanced, dynamic16384, dynamic256, dynamic1024, guided, simd,
-    fused, fused_balanced, fused_hybrid, sparse, adaptive, csr, jump, degree, degree_hybrid
+    fused, fused_balanced, fused_hybrid, sparse, sparse_hybrid, adaptive, adaptive_hybrid,
+    csr, jump, degree, degree_hybrid
 };
 
 struct Backend {
@@ -20,7 +21,8 @@ struct Backend {
     Variant variant = Variant::baseline;
 
     bool hybrid() const {
-        return variant == Variant::fused_hybrid || variant == Variant::degree_hybrid;
+        return variant == Variant::fused_hybrid || variant == Variant::sparse_hybrid
+            || variant == Variant::adaptive_hybrid || variant == Variant::degree_hybrid;
     }
 };
 
@@ -46,12 +48,14 @@ constexpr Backend csr_backends[] = {
 };
 constexpr Backend component_backends[] = {
     {"mpi-sparse", Execution::mpi, Variant::sparse},
+    {"mpi-sparse-hybrid", Execution::mpi, Variant::sparse_hybrid},
     {"omp-csr-jump", Execution::openmp, Variant::jump},
     {"mpi-csr-jump", Execution::mpi, Variant::jump},
 };
 constexpr Backend triangle_backends[] = {
     {"omp-adaptive", Execution::openmp, Variant::adaptive},
     {"mpi-adaptive", Execution::mpi, Variant::adaptive},
+    {"mpi-adaptive-hybrid", Execution::mpi, Variant::adaptive_hybrid},
     {"serial-degree", Execution::serial, Variant::degree},
     {"omp-degree", Execution::openmp, Variant::degree},
     {"mpi-degree", Execution::mpi, Variant::degree},
@@ -243,10 +247,18 @@ Answer solve_distributed(const Options& options, const Distribution& dist) {
         if (variant == Variant::jump) {
             return mpi_components<true>(dist);
         }
+        if (variant == Variant::sparse_hybrid) {
+            return mpi_components_sparse_hybrid(dist);
+        }
         return variant == Variant::sparse ? mpi_components_sparse(dist) : mpi_components(dist);
     }
+    if (variant == Variant::adaptive_hybrid) {
+        // Team size follows OMP_NUM_THREADS.
+        return mpi_triangle_count<true>(dist, true);
+    }
     if (variant == Variant::degree_hybrid) {
-        return mpi_triangle_count<true>(dist, false);
+        // Kept at the two threads per rank used in its archived results.
+        return mpi_triangle_count<true>(dist, false, 2);
     }
     return mpi_triangle_count(dist, variant == Variant::adaptive);
 }

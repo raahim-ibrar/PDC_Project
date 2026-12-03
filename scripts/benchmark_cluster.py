@@ -13,9 +13,15 @@ MPI = "/opt/noxans/run-mpi"
 KERNELS = ("pr", "cc", "tc")
 
 
-def run(kernel, graph, backend, workers, trials):
+HYBRID = {"pr": "mpi-fused-hybrid", "cc": "mpi-sparse-hybrid", "tc": "mpi-adaptive-hybrid"}
+
+
+def run(kernel, graph, backend, workers, trials, threads=None, app=APP):
     launch = [MPI, str(workers)] if backend.startswith("mpi") else []
-    command = COMPOSE + launch + [APP, kernel, f"/data/{graph}.txt", backend, str(workers), str(trials)]
+    # Hybrid runs set the per-rank OpenMP team size through the environment.
+    if threads is not None:
+        launch += ["env", f"OMP_NUM_THREADS={threads}", "OMP_DYNAMIC=FALSE", "OMP_PROC_BIND=false"]
+    command = COMPOSE + launch + [app, kernel, f"/data/{graph}.txt", backend, str(workers), str(trials)]
     output = subprocess.run(command, check=True, text=True, stdout=subprocess.PIPE, timeout=180)
     rows = list(csv.DictReader(io.StringIO(output.stdout)))
     if len(rows) != trials or [int(row["trial"]) for row in rows] != list(range(1, trials + 1)):
@@ -23,7 +29,7 @@ def run(kernel, graph, backend, workers, trials):
     return [{"graph": graph, **row} for row in rows]
 
 
-def validate():
+def validate(app=APP):
     for workers in (1, 2, 4):
         subprocess.run(COMPOSE + [MPI, str(workers)], check=True, timeout=60)
     fixtures = (("pr", "cycle", None), ("pr", "dangling", None), ("pr", "isolated", None),
@@ -39,10 +45,14 @@ def validate():
         else:
             cases.append(("omp-adaptive", 4))
             cases.extend(("mpi-adaptive", workers) for workers in (1, 2, 4))
-        for backend, workers in cases:
-            row, = run(kernel, graph, backend, workers, 1)
+        cases = [(backend, workers, None) for backend, workers in cases]
+        # Hybrid MPI+OpenMP backends at 1, 2 and 4 ranks with 1 and 2 threads each.
+        cases.extend((HYBRID[kernel], workers, threads)
+                     for workers in (1, 2, 4) for threads in (1, 2))
+        for backend, workers, threads in cases:
+            row, = run(kernel, graph, backend, workers, 1, threads, app)
             if expected is not None and int(row["result_count"]) != expected:
-                raise RuntimeError(f"Wrong result for {kernel} {graph} {backend} {workers}")
+                raise RuntimeError(f"Wrong result for {kernel} {graph} {backend} {workers}x{threads}")
         print(f"PASS {kernel} {graph} ({len(cases)} backend configurations)", flush=True)
 
 
@@ -98,8 +108,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--results", type=Path, default=Path("results"))
+    parser.add_argument("--app", default=APP, help="graphbench path inside the cluster (fixture checks)")
     args = parser.parse_args()
-    validate()
+    validate(args.app)
     if args.verify_only:
         return
     results = []
