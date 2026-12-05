@@ -135,6 +135,14 @@ python3 scripts/analyze_gap_v1_profile.py
 
 The analyzer reads `results/gap_v1_profile/raw/`, so copy a new run there in a separate checkout.
 
+Report §6 models the bytes each MPI backend exchanges and profiles our own MPI and hybrid code. [model_comm_volume.py](scripts/model_comm_volume.py) computes, from the generated graphs, the bytes PageRank, Components and Triangles move between R equal row blocks, and writes [results/gap_v1_model](results/gap_v1_model/). [mpi_profile.cpp](scripts/mpi_profile.cpp) is a PMPI interposition library, like mpiP: loaded with `LD_PRELOAD`, it records time and bytes per MPI call and phase on every rank, skipping graphbench's warm-up trial. [profile_mpi_hybrid.sh](scripts/profile_mpi_hybrid.sh) builds graphbench and the library in a temporary stage on the four nodes and profiles 2×1, 4×1, 2×2 and 4×2 on the four main inputs. [analyze_mpi_profile.py](scripts/analyze_mpi_profile.py) writes [results/gap_v1_mpi_profile](results/gap_v1_mpi_profile/) and the Amdahl bounds. `check_report.py` checks that the measured bytes equal the model in every run.
+
+```sh
+python3 scripts/model_comm_volume.py data
+sh /path/to/checkout/scripts/profile_mpi_hybrid.sh /tmp/noxans-mpiprof-raw
+python3 scripts/analyze_mpi_profile.py
+```
+
 ## Legacy
 
 ### Reproduce the original Windows PageRank experiment

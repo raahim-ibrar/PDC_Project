@@ -107,13 +107,21 @@ Table 4. GAP runs the cycle; our programs run both fixtures. [Cycle](data/cycle.
 
 **Components stability.** We ran the hybrid at 4 ranks × 2 threads five times per graph, 105 verified solves per graph (420 in total). Every solve was correct and the round count never changed (Kron 14: 6, Urand 14: 5, Kron 16: 6, Urand 16: 5), identical to pure mpi-sparse at four ranks. [Hybrid verification](results/gap_v1_hybrid/verification.csv) · [Stability](results/gap_v1_hybrid/cc_stability.csv)
 
-### 6. Setup and method
+### 6. Setup, method and cost models
 
-**Platform.** AMD Ryzen 9 6900HX (8 cores, 16 threads), 16 GiB RAM, Windows 11 with WSL 2; Docker Engine in WSL saw 7.35 GiB shared by four Ubuntu 24.04 containers acting as cluster nodes. GCC 13.3 and Open MPI 4.1.6, -O3 -march=native -fopenmp (C++11 for GAP, C++20 for our code). MPI places one rank per container.
+**Setup.** Ryzen 9 6900HX (8 cores, 16 threads), 16 GiB, WSL 2 with four Ubuntu 24.04 Docker containers (7.35 GiB), one rank each; GCC 13.3, Open MPI 4.1.6, -O3 -march=native -fopenmp. Two blocks of eight trials after a discarded warm-up, order reversed in block 2 (medians, IQRs); setup and solve are timed separately, each the maximum over ranks; GAP's timer excludes loading. PageRank v2 re-ran stock GAP (15 of 16 medians within the larger IQR); the rest use archived GAP. [Trials](results/gap_v1_hybrid/trials.csv) · [R×1](results/gap_v1_mpi_phases/trials.csv)
 
-**Protocol.** Every configuration runs two blocks of eight timed trials, each block after a discarded warm-up, with the variant or configuration order reversed in the second block; we report medians and interquartile ranges. GAP uses fixed OpenMP teams pinned to cores at 1, 2, 4, and 8 threads. Hybrid runs use ranks × threads of 1×2, 2×2, 4×2, and 2×4 with OMP_DYNAMIC=FALSE and OMP_PROC_BIND=false. GAP's timer excludes graph loading. Our MPI timers record setup (distribution) and solve separately; solve is the like-for-like kernel time, and each phase is the maximum across ranks.
+**Communication model.** With R vertex blocks, PageRank sends 8n(R − 1) bytes per iteration; Components 4S to subscribe, then 8 bytes per changed vertex per subscriber each round (≤ 8S), with S ≈ n(R − 1) remote row entries on Urand (0.86n–2.2n on Kron); Triangles 4Q + 4(Q + L) once for Q requested rows of total length L. From R = 2 to 4 bytes grow 3.0×, 2.5–3.0× and 3.3–3.4× while compute per rank halves. Our mpiP-style PMPI profiler measured exactly these bytes in all 48 runs.
 
-**Which stock GAP numbers.** The PageRank v2 results use stock GAP re-run in the same session; its medians stayed within the larger IQR of the archived ones in 15 of 16 cases. The Components and Triangles patch results use the archived session. Every R×T point is compared with the archived stock GAP median at the same worker count. The R×1 points come from our earlier phase-timing session with the same harness and protocol; the R×2 and 2×4 points come from the hybrid session. [Hybrid trials](results/gap_v1_hybrid/trials.csv) · [R×1 trials](results/gap_v1_mpi_phases/trials.csv)
+| Kernel | MB per solve s16, R = 2 → 4 | MPI share 4×1 | MPI share 4×2 | Largest solve call |
+| --- | ---: | ---: | ---: | --- |
+| PageRank | 3.1–3.4 → 9.4–10.1 | 45–68% | 59–77% | Allgatherv |
+| Components | 1.0–2.1 → 2.5–6.3 | 15–23% | 12–26% | Alltoall counts (wait) |
+| Triangles | 1.1–1.3 → 3.6–4.4 | 2–13% | 3–22% | Alltoall counts (wait) |
+
+Table 5. Modelled (= measured) bytes; mean rank MPI time ÷ solve time over the four inputs. [Model](results/gap_v1_model/volume.csv) · [MPI profile](results/gap_v1_mpi_profile/summary.csv)
+
+**Amdahl bound.** Rank 0 converts the graph alone; the others wait in the first broadcast for 98–99% of Components and Triangles setup. With f the one-rank setup share, speedup at p workers is at most 1/(f + (1 − f)/p). Components (f = 0.92–0.95) can never pass 1/f = 1.05–1.08× and reached 0.93–0.96× at 8 workers; Triangles reached 61–86% of its 8-worker bound, PageRank only 16–52%: its Allgatherv, not setup, limits it. No multi-rank point exceeds its bound. [Amdahl](results/gap_v1_model/amdahl.csv)
 
 ## 7. Results
 
@@ -134,7 +142,7 @@ Table 4. GAP runs the cycle; our programs run both fixtures. [Cycle](data/cycle.
 | Triangles | Kron 16 | 722.624 | 466.959 | 1.55× | 1020.571 | 495.306 | 2.06× |
 | Triangles | Urand 16 | 159.594 | 104.549 | 1.53× | 195.996 | 64.718 | 3.03× |
 
-Table 5. Median solve ms at the same core count, R×T = ranks × threads per rank. Ratios above 1 favor the threaded configuration.
+Table 6. Median solve ms at the same core count, R×T = ranks × threads per rank. Ratios above 1 favor the threaded configuration.
 
 At four cores, threads inside ranks beat extra ranks for PageRank (1.18–2.01×) and Triangles (1.10–1.55×): fewer ranks means smaller all-to-all gathers and fewer remote row requests. Components stayed near parity (0.81–1.02×) because its time is the per-round label exchange, which threading does not shorten.
 
@@ -155,7 +163,7 @@ At four cores, threads inside ranks beat extra ranks for PageRank (1.18–2.01×
 | Triangles | Kron 16 | 0.38× | 0.20× | 0.14× | 0.40× | 0.22× | **0.18×** | 0.24× |
 | Triangles | Urand 16 | 1.03× | 0.34× | 0.27× | 1.03× | 0.42× | **0.22×** | 0.26× |
 
-Table 6. Stock GAP median at R×T threads ÷ median solve time at R×T. Bold: 4×2, all eight cores, against GAP at 8 threads. Solve medians are in the [hybrid](results/gap_v1_hybrid/summary.csv) and [R×1](results/gap_v1_mpi_phases/summary.csv) summaries.
+Table 7. Stock GAP median at R×T threads ÷ median solve time at R×T. Bold: 4×2, all eight cores, against GAP at 8 threads. Solve medians are in the [hybrid](results/gap_v1_hybrid/summary.csv) and [R×1](results/gap_v1_mpi_phases/summary.csv) summaries.
 
 The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 of 48, all at 1×2 (PageRank Kron 14 1.09×, PageRank Urand 14 1.02×, Triangles Urand 14 1.04×, PageRank Kron 16 1.09×, Triangles Urand 16 1.03×). At 4×2 against GAP's 8 threads they reached only 0.05–0.37×. GAP is a tuned shared-memory kernel with no messages; our ranks exchange data every round over TCP between containers on the same PC.
 
@@ -171,7 +179,7 @@ The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 
 | Components | 50%–66% | 6%–10% | 38%–40% | 6%–8% | 3%–4% | 3%–4% |
 | Triangles | 72%–91% | 14%–24% | 40%–107% | 21%–33% | 15%–21% | 19%–24% |
 
-Table 7. Efficiency range across the four graphs.
+Table 8. Efficiency range across the four graphs.
 
 **e. Patched GAP against stock GAP.**
 
@@ -182,7 +190,7 @@ Table 7. Efficiency range across the four graphs.
 | Components | archived | 1.011 | 0.92× (Urand 14 4T) | 8 of 16 | 0 of 16 |
 | Triangles | archived | 1.033 | 0.97× (Kron 14 4T) | 14 of 16 | 0 of 16 |
 
-Table 8. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
+Table 9. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
 
 **f. Scale-18 check.** We generated Kron and Urand at scale 18 with the same pipeline (Kron 173,984 active vertices and 7.61M arcs; Urand 262,144 and 8.39M), re-ran stock GAP in the same session, and used the same 2 × 8-trial protocol. PageRank's gap to GAP narrows with size, and 2×2 now beats GAP at 4 threads on Kron 18 (1.17×). The Components and Triangles ratios against GAP are essentially unchanged, so their overhead (label exchange, remote row fetches) scales with the graph, not just on small inputs. Components setup is 88%–91% of its total time.
 
@@ -195,7 +203,7 @@ Table 8. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
 | Triangles | Kron | 1.55× | 1.45× | 0.18× | 0.16× |
 | Triangles | Urand | 1.53× | 1.36× | 0.22× | 0.24× |
 
-Table 9. Solve-time ratios at scale 16 (s16) and 18 (s18); above 1 favors the first term. [Scale-18 summary](results/gap_v1_scale18/summary.csv)
+Table 10. Solve-time ratios at scale 16 (s16) and 18 (s18); above 1 favors the first term. [Scale-18 summary](results/gap_v1_scale18/summary.csv)
 
 ### 8. Limitations and conclusion
 

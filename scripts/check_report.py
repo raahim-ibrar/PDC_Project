@@ -154,7 +154,7 @@ mentions(f"K = 4 had the lower median in {k4} of the {len(cells)} pilot cells")
 drift = sum(abs(float(pr_v2[g, "pr", "stock", str(t)]["median_ms"]) - stock(g, "pr", t)) <=
             max(float(pr_v2[g, "pr", "stock", str(t)]["iqr_ms"]), float(gap[g, "pr", "stock", str(t)]["iqr_ms"]))
             for g in GRAPHS.values() for t in THREADS)
-mentions(f"within the larger IQR of the archived ones in {drift} of 16 cases")
+mentions(f"PageRank v2 re-ran stock GAP ({drift} of 16 medians within the larger IQR)")
 
 # --- Table 3 and the Roofline paragraph: stock GAP profile at 8 threads.
 _, hot = load("gap_v1_profile/hotspots.csv", "graph", "kernel")
@@ -203,8 +203,107 @@ mentions(f"Karp–Flatt serial fraction of "
 mentions(f"(other kernels at most "
          f"{max(float(karp[g, k, '8']['karp_flatt_serial_fraction']) for g in SMALL for k in ('pr', 'tc')):.2f})")
 
-# --- Table 5: equal cores.
-check("Table 5 equal cores",
+# --- Table 5 and the Amdahl paragraph: communication model, PMPI profile and Amdahl bound.
+_, volume = load("gap_v1_model/volume.csv", "graph", "ranks")
+PROFILE_CONFIGS = ("2x1", "4x1", "2x2", "4x2")
+
+
+def mpi_profile(path):
+    """Per-trial solve-phase bytes and mean-rank ms by call, setup waits, and mean solve/setup ms."""
+    lines = path.read_text().splitlines()
+    rows = [r for r in csv.DictReader(l for l in lines if not l.startswith("mpiprof,") and "," in l)
+            if r.get("trial", "").isdigit()]
+    trials, ranks = len(rows), int(rows[0]["workers"])
+    calls, waits = {}, []
+    for line in lines:
+        if line.startswith("mpiprof,"):
+            _, rank, phase, call, count, ms, nbytes = line.split(",")
+            if phase == "solve" and not (call == "Reduce" and rows[0]["kernel"] != "tc"):
+                entry = calls.setdefault(call, [0.0, 0.0])
+                entry[0] += float(nbytes) / trials
+                entry[1] += float(ms) / trials / ranks
+            if phase == "setup" and call == "Bcast" and rank != "0":
+                waits.append(float(ms) / trials)
+    mean = lambda field: sum(float(r[field]) for r in rows) / trials
+    return rows, calls, waits, mean("solve_ms"), mean("setup_ms")
+
+
+def model_bytes(graph, kernel, ranks, iterations):
+    m = volume[graph, str(ranks)]
+    if kernel == "pr":
+        return iterations * int(m["pr_bytes_per_iteration"])
+    if kernel == "cc":
+        return int(m["cc_subscribe_bytes"]) + int(m["cc_update_bytes_total"])
+    return int(m["tc_request_bytes"]) + int(m["tc_reply_bytes"])
+
+
+def span_text(values, digits=0, suffix=""):
+    values = [f"{v:.{digits}f}" for v in values]
+    low, high = min(values, key=float), max(values, key=float)
+    return (low if low == high else f"{low}–{high}") + suffix
+
+
+shares, solve_mb, waits_all, exact = {}, {}, [], 0
+for g in GRAPHS.values():
+    for k in KERNELS.values():
+        for config in PROFILE_CONFIGS:
+            ranks = int(config[0])
+            rows, calls, waits, solve_ms, setup_ms = mpi_profile(RESULTS / f"gap_v1_mpi_profile/raw/{k}_{g}_{config}.txt")
+            check(f"MPI profile trials {k} {g} {config}", len(rows), 8)
+            measured = calls["Allgatherv" if k == "pr" else "Alltoallv"][0]
+            predicted = model_bytes(g, k, ranks, int(rows[0]["iterations"]))
+            exact += measured == predicted
+            if k == "cc":
+                # graphbench's own label-payload count agrees with the model too.
+                check(f"CC label payload {g} {config}", rows[0]["label_payload_ints"],
+                      volume[g, str(ranks)]["cc_label_payload_ints"])
+            shares[k, g, config] = 100 * sum(ms for _, ms in calls.values()) / solve_ms
+            solve_mb[k, g, ranks] = predicted / 1e6
+            if k != "pr":
+                waits_all.append(100 * sum(waits) / len(waits) / setup_ms)
+check("Modelled bytes equal measured bytes", exact, 48)
+S16 = ("gap_kron_65536", "gap_urand_65536")
+CALL = {"pr": "Allgatherv", "cc": "Alltoall counts (wait)", "tc": "Alltoall counts (wait)"}
+check("Table 5 model and MPI profile",
+      report_table("| Kernel | MB per solve s16, R = 2 → 4 | MPI share 4×1 | MPI share 4×2 | Largest solve call |"),
+      [[name, span_text([solve_mb[k, g, 2] for g in S16], 1) + " → " + span_text([solve_mb[k, g, 4] for g in S16], 1),
+        span_text([shares[k, g, "4x1"] for g in GRAPHS.values()], suffix="%"),
+        span_text([shares[k, g, "4x2"] for g in GRAPHS.values()], suffix="%"), CALL[k]]
+       for name, k in KERNELS.items()])
+growth = {k: span_text([solve_mb[k, g, 4] / solve_mb[k, g, 2] for g in GRAPHS.values()], 1) for k in KERNELS.values()}
+mentions(f"From R = 2 to 4 bytes grow {growth['pr']}×, {growth['cc']}× and {growth['tc']}×")
+mentions("measured exactly these bytes in all 48 runs")
+kron_s = [int(volume[g, r]["cc_subscriptions"]) / int(volume[g, r]["vertices"])
+          for g in GRAPHS.values() if "kron" in g for r in ("2", "4")]
+mentions(f"({min(kron_s):.2f}n–{max(kron_s):.1f}n on Kron)")
+check("Urand subscriptions are n(R - 1) within 0.1%",
+      all(abs(int(volume[g, r]["cc_subscriptions"]) / (int(volume[g, r]["vertices"]) * (int(r) - 1)) - 1) < 1e-3
+          for g in GRAPHS.values() if "urand" in g for r in ("2", "4")), True)
+mentions("with S ≈ n(R − 1) remote row entries on Urand")
+mentions(f"first broadcast for {span_text(waits_all)}% of Components and Triangles setup")
+# Amdahl, recomputed from the archived phase and hybrid summaries.
+bound = lambda f, p: 1 / (f + (1 - f) / p)
+amdahl_points = []
+for g in GRAPHS.values():
+    for k in KERNELS.values():
+        one = phase[g, k, "1"]
+        f = float(one["setup_median_ms"]) / float(one["median_ms"])
+        for r, t in ((2, 1), (4, 1), (1, 2), (2, 2), (4, 2), (2, 4)):
+            total = float(phase[g, k, str(r)]["median_ms"]) if t == 1 else float(hybrid[g, k, str(r), str(t)]["total_median_ms"])
+            amdahl_points.append((g, k, r, t, f, float(one["median_ms"]) / total, bound(f, r * t)))
+check("No multi-rank point exceeds its Amdahl bound",
+      [p[:4] for p in amdahl_points if p[2] > 1 and round(p[5], 2) > round(p[6], 2)], [])
+cc_f = [p[4] for p in amdahl_points if p[1] == "cc"]
+mentions(f"Components (f = {min(cc_f):.2f}–{max(cc_f):.2f}) can never pass 1/f = "
+         f"{1 / max(cc_f):.2f}–{1 / min(cc_f):.2f}× and reached "
+         + span_text([round(p[5], 2) for p in amdahl_points if p[1] == "cc" and p[2] * p[3] == 8 and p[2] > 1], 2)
+         + "× at 8 workers")
+reach = lambda k: span_text([100 * round(p[5], 2) / round(p[6], 2) for p in amdahl_points
+                             if p[1] == k and p[2] * p[3] == 8 and p[2] > 1])
+mentions(f"Triangles reached {reach('tc')}% of its 8-worker bound, PageRank only {reach('pr')}%")
+
+# --- Table 6: equal cores.
+check("Table 6 equal cores",
       report_table("| Kernel | Graph | 4×1 | 2×2 | 4×1 ÷ 2×2 | 2×1 | 1×2 | 2×1 ÷ 1×2 |"),
       [[name, label, f"{r1(g, k, 4):.3f}", f"{hyb(g, k, 2, 2):.3f}", ratio(r1(g, k, 4) / hyb(g, k, 2, 2)),
         f"{r1(g, k, 2):.3f}", f"{hyb(g, k, 1, 2):.3f}", ratio(r1(g, k, 2) / hyb(g, k, 1, 2))]
@@ -212,7 +311,7 @@ check("Table 5 equal cores",
 for name, k in KERNELS.items():
     mentions(span([r1(g, k, 4) / hyb(g, k, 2, 2) for g in GRAPHS.values()]))
 
-# --- Table 6: the R x T sweep against stock GAP.
+# --- Table 7: the R x T sweep against stock GAP.
 sweep_expected = []
 for name, k in KERNELS.items():
     for label, g in GRAPHS.items():
@@ -221,7 +320,7 @@ for name, k in KERNELS.items():
             cell = ratio(stock(g, k, r * t) / solve(g, k, r, t))
             cells.append(f"**{cell}**" if (r, t) == (4, 2) else cell)
         sweep_expected.append([name, label, *cells])
-check("Table 6 sweep vs GAP",
+check("Table 7 sweep vs GAP",
       report_table("| Kernel | Graph | " + " | ".join(f"{r}×{t}" for r, t in SWEEP) + " |"), sweep_expected)
 hybrid_wins = sum(stock(g, k, r * t) > hyb(g, k, r, t)
                   for g in GRAPHS.values() for k in KERNELS.values() for r, t in HYBRID_CONFIGS)
@@ -238,7 +337,7 @@ fewer = {k: sum(hyb(g, k, 2, 4) < hyb(g, k, 4, 2) for g in GRAPHS.values()) for 
 mentions(f"for PageRank on {fewer['pr']} of 4 graphs and Triangles on {fewer['tc']} of 4, "
          f"but for Components on {fewer['cc']} of 4")
 
-# --- Table 7: parallel efficiency, S = stock GAP 1T / time, P = total workers.
+# --- Table 8: parallel efficiency, S = stock GAP 1T / time, P = total workers.
 efficiency = []
 for name, k in KERNELS.items():
     one = {g: stock(g, k, 1) for g in GRAPHS.values()}
@@ -247,9 +346,9 @@ for name, k in KERNELS.items():
     cells += [pct_span([one[g] / (r * t * hyb(g, k, r, t)) for g in GRAPHS.values()])
               for r, t in HYBRID_CONFIGS]
     efficiency.append([name, *cells])
-check("Table 7 efficiency", report_table("| Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |"), efficiency)
+check("Table 8 efficiency", report_table("| Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |"), efficiency)
 
-# --- Table 8: patched GAP against stock GAP.
+# --- Table 9: patched GAP against stock GAP.
 labels = {g: label for label, g in GRAPHS.items()}
 patch_expected = []
 for label, kernel, session, speedups in (
@@ -266,10 +365,10 @@ for label, kernel, session, speedups in (
                            f"{ratio(speedups[worst])} ({labels[worst[0]]} {worst[1]}T)",
                            f"{sum(x > 1 for x in speedups.values())} of 16",
                            f"{sum(x < 0.90 for x in speedups.values())} of 16"])
-check("Table 8 patched GAP", report_table("| Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |"),
+check("Table 9 patched GAP", report_table("| Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |"),
       patch_expected)
 
-# --- Table 9: scale-18 check, solve-time ratios beside scale 16.
+# --- Table 10: scale-18 check, solve-time ratios beside scale 16.
 big_rows, big = load("gap_v1_scale18/summary.csv", "graph", "kernel", "ranks", "threads")
 _, big_inputs = load("gap_v1_scale18/inputs.csv", "graph")
 big_checks, _ = load("gap_v1_scale18/verification.csv", "graph", "kernel", "mode")
@@ -303,7 +402,7 @@ for name, k in KERNELS.items():
                                  ratio(big_solve(g18, k, 4, 1) / big_solve(g18, k, 2, 2)),
                                  ratio(stock(g16, k, 8) / hyb(g16, k, 4, 2)),
                                  ratio(big_gap(g18, k, 8) / big_solve(g18, k, 4, 2))])
-check("Table 9 scale 18",
+check("Table 10 scale 18",
       report_table("| Kernel | Graph | 4×1 ÷ 2×2, s16 | 4×1 ÷ 2×2, s18 | GAP 8T ÷ 4×2, s16 | GAP 8T ÷ 4×2, s18 |"),
       scale18_expected)
 for g in ("gap_kron_262144", "gap_urand_262144"):
@@ -326,10 +425,12 @@ mentions(f"{solves // 4} verified solves per graph ({solves} in total)")
 if failures:
     print("FAILED", *failures, sep="\n")
     sys.exit(1)
-print("PASS: Tables 1-9 of REPORT.md match the CSVs "
-      "(inputs, PageRank v1/v2, stock GAP profile, equal cores, R×T sweep, efficiency, patch summary, scale 18).")
+print("PASS: Tables 1-10 of REPORT.md match the CSVs "
+      "(inputs, PageRank v1/v2, stock GAP profile, cost model and MPI profile, equal cores, R×T sweep, efficiency, patch summary, scale 18).")
 print(f"PASS: {len(trials)} hybrid trials reproduce the hybrid summary; "
       f"{len(raw)} R×1 trials reproduce the phase summary, comparison, best and sanity CSVs; "
       f"{len(big_trials)} scale-18 trials reproduce the scale-18 summary.")
+print(f"PASS: modelled bytes equal PMPI-measured bytes in all {exact} profiled runs; "
+      "no multi-rank point exceeds its Amdahl bound.")
 print(f"PASS: 148 GAP study, 48 hybrid, 48 PageRank v2 and 18 scale-18 configurations verified; "
       f"{solves} CC hybrid stability solves.")

@@ -9,3 +9,4 @@ experiments/gap_v1/kernels.patch text eol=lf whitespace=-blank-at-eol
 scripts/run_gap_v1_hybrid.sh text eol=lf
 scripts/run_gap_v1_scale18.sh text eol=lf
 scripts/profile_gap_v1.sh text eol=lf
+scripts/profile_mpi_hybrid.sh text eol=lf
