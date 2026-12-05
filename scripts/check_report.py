@@ -156,8 +156,55 @@ drift = sum(abs(float(pr_v2[g, "pr", "stock", str(t)]["median_ms"]) - stock(g, "
             for g in GRAPHS.values() for t in THREADS)
 mentions(f"within the larger IQR of the archived ones in {drift} of 16 cases")
 
-# --- Table 4: equal cores.
-check("Table 4 equal cores",
+# --- Table 3 and the Roofline paragraph: stock GAP profile at 8 threads.
+_, hot = load("gap_v1_profile/hotspots.csv", "graph", "kernel")
+_, counters = load("gap_v1_profile/counters.csv", "graph", "kernel")
+roof = read_rows(RESULTS / "gap_v1_profile/roofline.csv")
+_, karp = load("gap_v1_profile/karp_flatt.csv", "graph", "kernel", "threads")
+SMALL, LARGE = ("gap_kron_65536", "gap_urand_65536"), ("gap_kron_262144", "gap_urand_262144")
+HOT_LINE = {"pr": "pr.cc:49 contribution gather", "cc": "cc.cc:55 hooking root check",
+            "tc": "tc.cc:55–61 row merge"}
+
+
+def fspan(values, digits=0, suffix=""):
+    low, high = f"{min(values):.{digits}f}", f"{max(values):.{digits}f}"
+    return (low if low == high else f"{low}–{high}") + suffix
+
+
+profile_expected = []
+for name, k in KERNELS.items():
+    rows = [hot[g, k] for g in SMALL + LARGE]
+    lines = 2 if k == "tc" else 1
+    samples = [float(r["top_line_pct"]) + (float(r["second_line_pct"]) if lines == 2 else 0) for r in rows]
+    if k != "tc":
+        check(f"{k} hot line", {r["top_line"].split(":")[0] + ":" + r["top_line"].split(":")[1] for r in rows},
+              {HOT_LINE[k].split()[0]})
+    miss = {g: float(counters[g, k]["cache_miss_pct"]) for g in SMALL + LARGE}
+    profile_expected.append([
+        name, HOT_LINE[k], fspan(samples, suffix="%"),
+        fspan([float(r["openmp_runtime_pct"]) for r in rows], suffix="%"),
+        fspan([float(counters[g, k]["ipc"]) for g in SMALL + LARGE], 2),
+        fspan([miss[g] for g in SMALL]) + " → " + fspan([miss[g] for g in LARGE], suffix="%")])
+check("Table 3 profile", report_table("| Kernel | Hot line | Samples | libgomp | IPC | Cache miss s16 → s18 |"),
+      profile_expected)
+small_roof = [r for r in roof if r["graph"] in SMALL]
+large_roof = [r for r in roof if r["graph"] in LARGE]
+mentions(f"{fspan([float(r['arithmetic_intensity']) for r in roof], 2)} flop/byte")
+mentions(f"÷ {float(roof[0]['stream_triad_gbps']):.1f} GB/s STREAM triad")
+mentions(f"DRAM roof of {fspan([float(r['dram_roof_gflops']) for r in roof], 1)} GFLOP/s")
+mentions(f"its {fspan([float(r['working_set_mib']) for r in small_roof])} MiB working set")
+mentions(f"GAP reaches {fspan([float(r['achieved_gflops']) for r in small_roof], 1)} GFLOP/s, above that roof")
+mentions(f"({fspan([float(r['working_set_mib']) for r in large_roof])} MiB) it drops to "
+         f"{fspan([float(r['achieved_gflops']) for r in large_roof], 1)}")
+check("Roofline above DRAM roof at scale 16",
+      all(float(r["achieved_gflops"]) > float(r["dram_roof_gflops"]) for r in small_roof), True)
+mentions(f"Karp–Flatt serial fraction of "
+         f"{fspan([float(karp[g, 'cc', '8']['karp_flatt_serial_fraction']) for g in SMALL], 2)} at 8 threads")
+mentions(f"(other kernels at most "
+         f"{max(float(karp[g, k, '8']['karp_flatt_serial_fraction']) for g in SMALL for k in ('pr', 'tc')):.2f})")
+
+# --- Table 5: equal cores.
+check("Table 5 equal cores",
       report_table("| Kernel | Graph | 4×1 | 2×2 | 4×1 ÷ 2×2 | 2×1 | 1×2 | 2×1 ÷ 1×2 |"),
       [[name, label, f"{r1(g, k, 4):.3f}", f"{hyb(g, k, 2, 2):.3f}", ratio(r1(g, k, 4) / hyb(g, k, 2, 2)),
         f"{r1(g, k, 2):.3f}", f"{hyb(g, k, 1, 2):.3f}", ratio(r1(g, k, 2) / hyb(g, k, 1, 2))]
@@ -165,7 +212,7 @@ check("Table 4 equal cores",
 for name, k in KERNELS.items():
     mentions(span([r1(g, k, 4) / hyb(g, k, 2, 2) for g in GRAPHS.values()]))
 
-# --- Table 5: the R x T sweep against stock GAP.
+# --- Table 6: the R x T sweep against stock GAP.
 sweep_expected = []
 for name, k in KERNELS.items():
     for label, g in GRAPHS.items():
@@ -174,7 +221,7 @@ for name, k in KERNELS.items():
             cell = ratio(stock(g, k, r * t) / solve(g, k, r, t))
             cells.append(f"**{cell}**" if (r, t) == (4, 2) else cell)
         sweep_expected.append([name, label, *cells])
-check("Table 5 sweep vs GAP",
+check("Table 6 sweep vs GAP",
       report_table("| Kernel | Graph | " + " | ".join(f"{r}×{t}" for r, t in SWEEP) + " |"), sweep_expected)
 hybrid_wins = sum(stock(g, k, r * t) > hyb(g, k, r, t)
                   for g in GRAPHS.values() for k in KERNELS.values() for r, t in HYBRID_CONFIGS)
@@ -191,7 +238,7 @@ fewer = {k: sum(hyb(g, k, 2, 4) < hyb(g, k, 4, 2) for g in GRAPHS.values()) for 
 mentions(f"for PageRank on {fewer['pr']} of 4 graphs and Triangles on {fewer['tc']} of 4, "
          f"but for Components on {fewer['cc']} of 4")
 
-# --- Table 6: parallel efficiency, S = stock GAP 1T / time, P = total workers.
+# --- Table 7: parallel efficiency, S = stock GAP 1T / time, P = total workers.
 efficiency = []
 for name, k in KERNELS.items():
     one = {g: stock(g, k, 1) for g in GRAPHS.values()}
@@ -200,9 +247,9 @@ for name, k in KERNELS.items():
     cells += [pct_span([one[g] / (r * t * hyb(g, k, r, t)) for g in GRAPHS.values()])
               for r, t in HYBRID_CONFIGS]
     efficiency.append([name, *cells])
-check("Table 6 efficiency", report_table("| Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |"), efficiency)
+check("Table 7 efficiency", report_table("| Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |"), efficiency)
 
-# --- Table 7: patched GAP against stock GAP.
+# --- Table 8: patched GAP against stock GAP.
 labels = {g: label for label, g in GRAPHS.items()}
 patch_expected = []
 for label, kernel, session, speedups in (
@@ -219,10 +266,10 @@ for label, kernel, session, speedups in (
                            f"{ratio(speedups[worst])} ({labels[worst[0]]} {worst[1]}T)",
                            f"{sum(x > 1 for x in speedups.values())} of 16",
                            f"{sum(x < 0.90 for x in speedups.values())} of 16"])
-check("Table 7 patched GAP", report_table("| Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |"),
+check("Table 8 patched GAP", report_table("| Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |"),
       patch_expected)
 
-# --- Table 8: scale-18 check, solve-time ratios beside scale 16.
+# --- Table 9: scale-18 check, solve-time ratios beside scale 16.
 big_rows, big = load("gap_v1_scale18/summary.csv", "graph", "kernel", "ranks", "threads")
 _, big_inputs = load("gap_v1_scale18/inputs.csv", "graph")
 big_checks, _ = load("gap_v1_scale18/verification.csv", "graph", "kernel", "mode")
@@ -256,7 +303,7 @@ for name, k in KERNELS.items():
                                  ratio(big_solve(g18, k, 4, 1) / big_solve(g18, k, 2, 2)),
                                  ratio(stock(g16, k, 8) / hyb(g16, k, 4, 2)),
                                  ratio(big_gap(g18, k, 8) / big_solve(g18, k, 4, 2))])
-check("Table 8 scale 18",
+check("Table 9 scale 18",
       report_table("| Kernel | Graph | 4×1 ÷ 2×2, s16 | 4×1 ÷ 2×2, s18 | GAP 8T ÷ 4×2, s16 | GAP 8T ÷ 4×2, s18 |"),
       scale18_expected)
 for g in ("gap_kron_262144", "gap_urand_262144"):
@@ -279,8 +326,8 @@ mentions(f"{solves // 4} verified solves per graph ({solves} in total)")
 if failures:
     print("FAILED", *failures, sep="\n")
     sys.exit(1)
-print("PASS: Tables 1, 2 and 4-8 of REPORT.md match the CSVs "
-      "(inputs, PageRank v1/v2, equal cores, R×T sweep, efficiency, patch summary, scale 18).")
+print("PASS: Tables 1-9 of REPORT.md match the CSVs "
+      "(inputs, PageRank v1/v2, stock GAP profile, equal cores, R×T sweep, efficiency, patch summary, scale 18).")
 print(f"PASS: {len(trials)} hybrid trials reproduce the hybrid summary; "
       f"{len(raw)} R×1 trials reproduce the phase summary, comparison, best and sanity CSVs; "
       f"{len(big_trials)} scale-18 trials reproduce the scale-18 summary.")

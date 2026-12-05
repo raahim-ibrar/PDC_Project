@@ -1,0 +1,13 @@
+    55.30%  pr.cc:49
+     8.93%  pr.cc:48
+     5.02%  libgomp.so.1.0.0[256c2]
+     2.80%  builder.h:200
+     2.58%  pr.cc:52
+     1.85%  libgomp.so.1.0.0[258a2]
+     1.83%  pr.cc:50
+     1.52%  pr.cc:51
+     1.42%  pr.cc:44
+     1.27%  cmath:235
+     1.13%  graph.h:98
+
+

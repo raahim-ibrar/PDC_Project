@@ -1,0 +1,14 @@
+Read Time:           1.04250
+Build Time:          0.01365
+Graph has 46715 nodes and 909646 undirected edges for degree: 19
+Shiloach-Vishkin took 3 iterations
+Trial Time:          0.00292
+
+5 biggest clusters
+0:46688
+1789:3
+36144:2
+32593:2
+31226:2
+There are 14 components
+Average Time:        0.00292

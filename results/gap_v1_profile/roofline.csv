@@ -1,0 +1,5 @@
+graph,vertices,arcs,iterations,ms_per_iteration,flops_per_iteration,bytes_per_iteration,arithmetic_intensity,achieved_gflops,effective_gbps,working_set_mib,stream_triad_gbps,dram_roof_gflops
+gap_kron_65536,46715,1819292,9,0.4044,2052867,16049216,0.1279,5.08,39.7,7.7,28.68,3.67
+gap_urand_65536,65536,2096552,6,0.4283,2424232,18869568,0.1285,5.66,44.1,9.0,28.68,3.69
+gap_kron_262144,173984,7610898,8,1.8462,8480818,66454672,0.1276,4.59,36.0,31.7,28.68,3.66
+gap_urand_262144,262144,8388040,6,2.3583,9698760,75492928,0.1285,4.11,32.0,36.0,28.68,3.69

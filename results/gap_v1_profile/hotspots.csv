@@ -1,0 +1,13 @@
+graph,kernel,function,kernel_function_pct,openmp_runtime_pct,top_line,top_line_pct,second_line,second_line_pct,trials_sampled
+gap_kron_65536,pr,PageRankPull,84.93,8.57,pr.cc:49,62.05,pr.cc:48,11.51,400
+gap_kron_65536,cc,ShiloachVishkin,74.21,21.84,cc.cc:55,48.36,cc.cc:53,9.11,1000
+gap_kron_65536,tc,OrderedCount,76.03,8.27,tc.cc:58,33.76,tc.cc:61,17.44,40
+gap_urand_65536,pr,PageRankPull,82.13,9.49,pr.cc:49,56.27,pr.cc:48,11.72,400
+gap_urand_65536,cc,ShiloachVishkin,75.03,20.65,cc.cc:55,49.21,cc.cc:53,10.68,1000
+gap_urand_65536,tc,OrderedCount,83.31,8.17,tc.cc:58,28.13,tc.cc:56,19.76,40
+gap_kron_262144,pr,PageRankPull,76.78,6.99,pr.cc:49,60.71,pr.cc:48,8.94,100
+gap_kron_262144,cc,ShiloachVishkin,70.03,19.57,cc.cc:55,48.32,cc.cc:53,8.30,250
+gap_kron_262144,tc,OrderedCount,79.49,3.87,tc.cc:58,34.90,tc.cc:61,17.69,10
+gap_urand_262144,pr,PageRankPull,74.60,6.87,pr.cc:49,55.30,pr.cc:48,8.93,100
+gap_urand_262144,cc,ShiloachVishkin,70.81,17.67,cc.cc:55,51.55,cc.cc:53,7.65,250
+gap_urand_262144,tc,OrderedCount,70.86,7.01,tc.cc:56,29.34,tc.cc:58,17.09,10

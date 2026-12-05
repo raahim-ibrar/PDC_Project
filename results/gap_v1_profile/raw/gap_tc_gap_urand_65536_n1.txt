@@ -1,0 +1,6 @@
+Read Time:           1.16186
+Build Time:          0.01481
+Graph has 65536 nodes and 1048276 undirected edges for degree: 15
+Trial Time:          0.01795
+5364 triangles
+Average Time:        0.01795

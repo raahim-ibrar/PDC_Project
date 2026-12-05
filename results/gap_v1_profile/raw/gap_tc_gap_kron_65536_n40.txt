@@ -1,0 +1,85 @@
+Read Time:           1.01353
+Build Time:          0.01440
+Graph has 46715 nodes and 909646 undirected edges for degree: 19
+Relabel:             0.01314
+Trial Time:          0.06548
+Relabel:             0.01219
+Trial Time:          0.05887
+Relabel:             0.01198
+Trial Time:          0.06122
+Relabel:             0.01203
+Trial Time:          0.06313
+Relabel:             0.01220
+Trial Time:          0.06385
+Relabel:             0.01271
+Trial Time:          0.06456
+Relabel:             0.01321
+Trial Time:          0.06796
+Relabel:             0.01309
+Trial Time:          0.06921
+Relabel:             0.01290
+Trial Time:          0.06603
+Relabel:             0.01311
+Trial Time:          0.06639
+Relabel:             0.01285
+Trial Time:          0.06497
+Relabel:             0.01284
+Trial Time:          0.06469
+Relabel:             0.01308
+Trial Time:          0.06757
+Relabel:             0.01326
+Trial Time:          0.06922
+Relabel:             0.01362
+Trial Time:          0.07040
+Relabel:             0.01431
+Trial Time:          0.07163
+Relabel:             0.01401
+Trial Time:          0.07109
+Relabel:             0.01296
+Trial Time:          0.07051
+Relabel:             0.01363
+Trial Time:          0.06703
+Relabel:             0.01301
+Trial Time:          0.06530
+Relabel:             0.01310
+Trial Time:          0.06604
+Relabel:             0.01227
+Trial Time:          0.06523
+Relabel:             0.01298
+Trial Time:          0.06410
+Relabel:             0.01258
+Trial Time:          0.06478
+Relabel:             0.01283
+Trial Time:          0.06525
+Relabel:             0.01282
+Trial Time:          0.06565
+Relabel:             0.01246
+Trial Time:          0.06367
+Relabel:             0.01314
+Trial Time:          0.06462
+Relabel:             0.01214
+Trial Time:          0.06275
+Relabel:             0.01220
+Trial Time:          0.06312
+Relabel:             0.01218
+Trial Time:          0.06615
+Relabel:             0.01295
+Trial Time:          0.06505
+Relabel:             0.01284
+Trial Time:          0.06583
+Relabel:             0.01298
+Trial Time:          0.06234
+Relabel:             0.01240
+Trial Time:          0.05842
+Relabel:             0.01229
+Trial Time:          0.06131
+Relabel:             0.01215
+Trial Time:          0.05747
+Relabel:             0.01251
+Trial Time:          0.05884
+Relabel:             0.01246
+Trial Time:          0.06205
+Relabel:             0.01247
+Trial Time:          0.05735
+15656307 triangles
+Average Time:        0.06473

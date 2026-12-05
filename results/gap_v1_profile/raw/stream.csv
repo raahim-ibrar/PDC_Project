@@ -1,0 +1,4 @@
+threads,1,elements,33554432,best_s,0.036560,triad_GBps,22.03,check,7.0
+threads,4,elements,33554432,best_s,0.029004,triad_GBps,27.77,check,7.0
+threads,8,elements,33554432,best_s,0.028081,triad_GBps,28.68,check,7.0
+threads,16,elements,33554432,best_s,0.028370,triad_GBps,28.39,check,7.0

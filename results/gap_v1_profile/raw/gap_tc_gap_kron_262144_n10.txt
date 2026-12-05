@@ -1,0 +1,25 @@
+Read Time:           4.51623
+Build Time:          0.06078
+Graph has 173984 nodes and 3805449 undirected edges for degree: 21
+Relabel:             0.05180
+Trial Time:          0.38948
+Relabel:             0.05674
+Trial Time:          0.37495
+Relabel:             0.05310
+Trial Time:          0.37818
+Relabel:             0.05331
+Trial Time:          0.37274
+Relabel:             0.05228
+Trial Time:          0.38178
+Relabel:             0.05270
+Trial Time:          0.39217
+Relabel:             0.05295
+Trial Time:          0.38670
+Relabel:             0.05284
+Trial Time:          0.37555
+Relabel:             0.05076
+Trial Time:          0.38144
+Relabel:             0.05257
+Trial Time:          0.37096
+82728113 triangles
+Average Time:        0.38039

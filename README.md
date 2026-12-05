@@ -126,6 +126,15 @@ sh scripts/run_gap_v1_scale18.sh /tmp/noxans-gap-v1.tar.gz
 
 Run from the workspace containing `cluster/`, `data/`, and the `results/gap_reference/` manifests. If the checkout lives elsewhere, give `run_gap_v1.sh` its absolute path in that checkout. The runner starts and stops the cluster each time. It writes input hashes, verification records, raw trials, and medians and IQRs. Both timed runs use two blocks of eight trials with one discarded warm-up per block. The MPI-only repeat uses the checked-in stock GAP medians. See [GAP_V1.md](GAP_V1.md) for settings, comparison formulas, and results. Run `python3 scripts/check_report.py` to check the report against the checked-in CSVs without running any benchmarks.
 
+The stock GAP profile in the report (Table 3 and the Roofline paragraph) comes from [profile_gap_v1.sh](scripts/profile_gap_v1.sh). It runs stock GAP v1.0 at 8 threads under Linux perf in a throwaway privileged container from the cluster image, so perf can read hardware counters without changing the host or the image. It also measures memory bandwidth with [stream_triad.cpp](scripts/stream_triad.cpp). [analyze_gap_v1_profile.py](scripts/analyze_gap_v1_profile.py) turns the raw output into the CSVs in [results/gap_v1_profile](results/gap_v1_profile/). Kernel-only counters subtract a one-trial run from an n-trial run. The scale-18 inputs come from the generator above:
+
+```sh
+sh scripts/profile_gap_v1.sh /tmp/noxans-gap-v1.tar.gz /tmp/noxans-profile/raw
+python3 scripts/analyze_gap_v1_profile.py
+```
+
+The analyzer reads `results/gap_v1_profile/raw/`, so copy a new run there in a separate checkout.
+
 ## Legacy
 
 ### Reproduce the original Windows PageRank experiment

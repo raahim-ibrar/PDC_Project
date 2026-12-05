@@ -29,7 +29,7 @@ Table 1. Inputs at generator scales 14 and 16. Counts are GAP-verified and match
 
 ## 3. Hybrid MPI+OpenMP design (main contribution)
 
-**Ownership.** Rank 0 reads the graph and scatters contiguous blocks of CSR rows, so rank r owns vertices [b_r, b_(r+1)) and their adjacency rows. Neighbor IDs stay global. Inside a rank, an OpenMP team whose size follows OMP_NUM_THREADS processes the owned rows. We write a configuration as R×T (ranks × threads per rank). The R×1 point of the sweep is the same distributed algorithm with one thread per rank (mpi-fused, mpi-sparse, mpi-adaptive), and it is the reference the threads are measured against.
+**Ownership.** Following the instructor's proposal-defense feedback to combine MPI and OpenMP, all three kernels are hybrid. Rank 0 reads the graph and scatters contiguous blocks of CSR rows, so rank r owns vertices [b_r, b_(r+1)) and their adjacency rows. Neighbor IDs stay global. Inside a rank, an OpenMP team whose size follows OMP_NUM_THREADS processes the owned rows. We write a configuration as R×T (ranks × threads per rank). The R×1 point of the sweep is the same distributed algorithm with one thread per rank (mpi-fused, mpi-sparse, mpi-adaptive), and it is the reference the threads are measured against.
 
 ```text
 rank r:  rows [b_r, b_r+1)   --  OpenMP team (T threads) works on these rows
@@ -59,9 +59,9 @@ Thread counts were removed from the code: the earlier PageRank hybrid hard-coded
 
 Each patch edits GAP v1.0's own kernels and is compared with the unmodified kernel built from the same release with the same flags. [Patch](experiments/gap_v1/kernels.patch)
 
-**Components.** The Shiloach–Vishkin hooking loop is assigned contiguous ranges balanced by vertices plus outgoing arcs, cut by binary search on v + offset[v]. Hooking and path compression follow upstream.
+**Components.** The Shiloach–Vishkin hooking loop gets contiguous ranges balanced by vertices plus outgoing arcs (binary search on v + offset[v]); the hooking logic is unchanged.
 
-**Triangles.** Each row's count of lower-ID neighbors is cached. For an edge (u, v), if one eligible prefix is at least eight times longer, the shorter prefix's entries are searched in it from a moving cursor; other pairs use GAP's merge.
+**Triangles.** Each row's count of lower-ID neighbors is cached. If one eligible prefix is at least eight times longer, the shorter one's entries are binary-searched in it; otherwise GAP's merge runs.
 
 **PageRank, v1 → v2.** Version 1 gave each thread one contiguous range balanced by vertices plus incoming arcs, inside one team per round with a barrier after the contribution snapshot. It regressed at 4–8 threads: geometric mean 0.948, worst 0.64×. Our hypothesis was that one static range per thread lost the dynamic balancing GAP gets from schedule(dynamic, 64). Version 2 builds K ranges per thread with the same search and hands them out with schedule(dynamic, 1). We fixed K = 4 from a pilot of K = 4 and 8 on Kron 16 and Urand 16 at 4 and 8 threads, before the full run; K = 4 had the lower median in 3 of the 4 pilot cells. [Pilot trials](results/gap_v1_pr_overdecomp/pilot_k.csv)
 
@@ -76,6 +76,20 @@ Table 2. Stock GAP median ÷ patched median at the same thread count. v1 is from
 
 Version 2 reached a geometric mean of 1.010 (worst 0.86×) and beat v1 in 7 of 8 cells at 4 and 8 threads. It still failed our stricter acceptance rule of no configuration below 0.90×: Urand 14 at 8T (0.88×) and Urand 16 at 8T (0.86×) remain below it. Urand at 8 threads still trails GAP's fine dynamic chunks.
 
+### Profiling stock GAP: hotspots and Roofline
+
+We profiled stock GAP at 8 threads with Linux perf 6.8 (sampling plus hardware counters; subtracting a one-trial run isolates the kernel) on Kron and Urand at scales 16 and 18. Per iteration, PageRank and one Shiloach–Vishkin round are O(n + m); ordered triangle counting is O(m^1.5) with degree ordering.
+
+| Kernel | Hot line | Samples | libgomp | IPC | Cache miss s16 → s18 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| PageRank | pr.cc:49 contribution gather | 55–62% | 7–9% | 0.67–0.93 | 3–4 → 23–47% |
+| Components | cc.cc:55 hooking root check | 48–52% | 18–22% | 0.58–0.74 | 5–6 → 21–42% |
+| Triangles | tc.cc:55–61 row merge | 46–53% | 4–8% | 0.36–1.19 | 31–46 → 33–46% |
+
+Table 3. Share of perf samples at the hot line(s), in libgomp, and kernel-only IPC and cache-miss rate. Triangles counts its two hottest lines. [Profile](results/gap_v1_profile/hotspots.csv) · [counters](results/gap_v1_profile/counters.csv)
+
+**Roofline.** PageRank does m + 5n flops on at least 8m + 32n bytes per iteration, 0.13 flop/byte, far below the ridge point of about 26 (8 cores × 32 single-precision flops per cycle at 2.9 GHz ÷ 28.7 GB/s STREAM triad): it is memory-bound, with a DRAM roof of 3.7 GFLOP/s. At scale 16 its 8–9 MiB working set fits the 16 MiB L3 and GAP reaches 5.1–5.7 GFLOP/s, above that roof; at scale 18 (32–36 MiB) it drops to 4.1–4.6. Components spends a fifth of its samples in libgomp (two barrier-ended loops per round), matching its Karp–Flatt serial fraction of 0.07–0.14 at 8 threads (other kernels at most 0.05). [Roofline](results/gap_v1_profile/roofline.csv)
+
 ## 5. Correctness
 
 **Hand-checked fixtures.** The directed cycle 0 → 1 → 2 → 0 gives every vertex the same in-share, so each PageRank is 1/3; symmetrized it is one component and one triangle. The triangles fixture has undirected edges 0–1, 0–2, 0–3, 1–2, 1–3, 4–5 and isolated vertex 6, so the components are {0,1,2,3}, {4,5}, {6} and the triangles are {0,1,2} and {0,1,3}.
@@ -87,7 +101,7 @@ Version 2 reached a geometric mean of 1.010 (worst 0.86×) and beat v1 in 7 of 8
 | Triangles fixture CC | 3 | – | 3 | 3 |
 | Triangles fixture TC | 2 | – | 2 | 2 |
 
-Table 3. GAP runs the cycle; our programs run both fixtures. [Cycle](data/cycle.txt) · [Triangles](data/triangles.txt)
+Table 4. GAP runs the cycle; our programs run both fixtures. [Cycle](data/cycle.txt) · [Triangles](data/triangles.txt)
 
 **All backends.** The fixture suite runs every serial, OpenMP, MPI, and hybrid backend; the hybrids run at 1, 2, and 4 ranks with 1 and 2 threads each, and all pass. Every kernel checks its answer on rank 0 against an independent serial solver: exact labels for Components and the exact count for Triangles; for PageRank the runners require a residual below 1e-4. On the four GAP inputs, all 48 hybrid configurations, all 148 configurations of the original GAP study, and all 48 of the PageRank v2 re-run passed GAP's or our verifier, and every timed hybrid trial is verified.
 
@@ -120,7 +134,7 @@ Table 3. GAP runs the cycle; our programs run both fixtures. [Cycle](data/cycle.
 | Triangles | Kron 16 | 722.624 | 466.959 | 1.55× | 1020.571 | 495.306 | 2.06× |
 | Triangles | Urand 16 | 159.594 | 104.549 | 1.53× | 195.996 | 64.718 | 3.03× |
 
-Table 4. Median solve ms at the same core count, R×T = ranks × threads per rank. Ratios above 1 favor the threaded configuration.
+Table 5. Median solve ms at the same core count, R×T = ranks × threads per rank. Ratios above 1 favor the threaded configuration.
 
 At four cores, threads inside ranks beat extra ranks for PageRank (1.18–2.01×) and Triangles (1.10–1.55×): fewer ranks means smaller all-to-all gathers and fewer remote row requests. Components stayed near parity (0.81–1.02×) because its time is the per-round label exchange, which threading does not shorten.
 
@@ -141,7 +155,7 @@ At four cores, threads inside ranks beat extra ranks for PageRank (1.18–2.01×
 | Triangles | Kron 16 | 0.38× | 0.20× | 0.14× | 0.40× | 0.22× | **0.18×** | 0.24× |
 | Triangles | Urand 16 | 1.03× | 0.34× | 0.27× | 1.03× | 0.42× | **0.22×** | 0.26× |
 
-Table 5. Stock GAP median at R×T threads ÷ median solve time at R×T. Bold: 4×2, all eight cores, against GAP at 8 threads. Solve medians are in the [hybrid](results/gap_v1_hybrid/summary.csv) and [R×1](results/gap_v1_mpi_phases/summary.csv) summaries.
+Table 6. Stock GAP median at R×T threads ÷ median solve time at R×T. Bold: 4×2, all eight cores, against GAP at 8 threads. Solve medians are in the [hybrid](results/gap_v1_hybrid/summary.csv) and [R×1](results/gap_v1_mpi_phases/summary.csv) summaries.
 
 The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 of 48, all at 1×2 (PageRank Kron 14 1.09×, PageRank Urand 14 1.02×, Triangles Urand 14 1.04×, PageRank Kron 16 1.09×, Triangles Urand 16 1.03×). At 4×2 against GAP's 8 threads they reached only 0.05–0.37×. GAP is a tuned shared-memory kernel with no messages; our ranks exchange data every round over TCP between containers on the same PC.
 
@@ -157,7 +171,7 @@ The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 
 | Components | 50%–66% | 6%–10% | 38%–40% | 6%–8% | 3%–4% | 3%–4% |
 | Triangles | 72%–91% | 14%–24% | 40%–107% | 21%–33% | 15%–21% | 19%–24% |
 
-Table 6. Efficiency range across the four graphs.
+Table 7. Efficiency range across the four graphs.
 
 **e. Patched GAP against stock GAP.**
 
@@ -168,7 +182,7 @@ Table 6. Efficiency range across the four graphs.
 | Components | archived | 1.011 | 0.92× (Urand 14 4T) | 8 of 16 | 0 of 16 |
 | Triangles | archived | 1.033 | 0.97× (Kron 14 4T) | 14 of 16 | 0 of 16 |
 
-Table 7. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
+Table 8. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
 
 **f. Scale-18 check.** We generated Kron and Urand at scale 18 with the same pipeline (Kron 173,984 active vertices and 7.61M arcs; Urand 262,144 and 8.39M), re-ran stock GAP in the same session, and used the same 2 × 8-trial protocol. PageRank's gap to GAP narrows with size, and 2×2 now beats GAP at 4 threads on Kron 18 (1.17×). The Components and Triangles ratios against GAP are essentially unchanged, so their overhead (label exchange, remote row fetches) scales with the graph, not just on small inputs. Components setup is 88%–91% of its total time.
 
@@ -181,7 +195,7 @@ Table 7. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
 | Triangles | Kron | 1.55× | 1.45× | 0.18× | 0.16× |
 | Triangles | Urand | 1.53× | 1.36× | 0.22× | 0.24× |
 
-Table 8. Solve-time ratios at scale 16 (s16) and 18 (s18); above 1 favors the first term. [Scale-18 summary](results/gap_v1_scale18/summary.csv)
+Table 9. Solve-time ratios at scale 16 (s16) and 18 (s18); above 1 favors the first term. [Scale-18 summary](results/gap_v1_scale18/summary.csv)
 
 ### 8. Limitations and conclusion
 

@@ -156,19 +156,44 @@ The patches are in [experiments/gap_v1/kernels.patch](experiments/gap_v1/kernels
 
 Source: [results/gap_v1/summary.csv](results/gap_v1/summary.csv) and [results/gap_v1_pr_overdecomp/summary.csv](results/gap_v1_pr_overdecomp/summary.csv).
 
+### Profiling stock GAP: hotspots and Roofline (report Table 3)
+
+We profiled stock GAP v1.0 at 8 threads with Linux perf 6.8 on Kron and Urand at scales 16 and 18.
+- **How:** [scripts/profile_gap_v1.sh](scripts/profile_gap_v1.sh) runs in a throwaway privileged container from the cluster image, so perf can read hardware counters without changing the host or the image. GAP is built with the study's flags plus `-g` (symbols only).
+- **Kernel-only counters:** each kernel runs once with 1 trial and once with n trials. (n-trial − 1-trial) ÷ (n − 1) removes graph reading and building.
+- **Hotspots:** `perf record` samples, reported by function and by source line.
+- **Memory roof:** [scripts/stream_triad.cpp](scripts/stream_triad.cpp), a STREAM-style triad: 22.0 GB/s at 1 thread, 28.7 GB/s at 8 threads.
+- [scripts/analyze_gap_v1_profile.py](scripts/analyze_gap_v1_profile.py) turns `results/gap_v1_profile/raw/` into the CSVs; `check_report.py` checks Table 3 and the Roofline numbers against them.
+
+| Kernel | Hot line | Samples | libgomp | IPC | Cache miss s16 → s18 |
+|---|---|---:|---:|---:|---:|
+| PageRank | pr.cc:49 `incoming_total += outgoing_contrib[v]` | 55–62% | 7–9% | 0.67–0.93 | 3–4 → 23–47% |
+| Components | cc.cc:55 hooking root check | 48–52% | 18–22% | 0.58–0.74 | 5–6 → 21–42% |
+| Triangles | tc.cc:55–61 sorted-row merge (two lines) | 46–53% | 4–8% | 0.36–1.19 | 31–46 → 33–46% |
+
+- **PageRank Roofline.** Per iteration: m + 5n flops, at least 8m + 32n bytes, so 0.13 flop/byte. The ridge point is about 26 flop/byte (8 cores × 32 single-precision flops/cycle × 2.9 GHz ÷ 28.7 GB/s), so PageRank is far into the memory-bound region. The DRAM roof is 0.13 × 28.7 ≈ 3.7 GFLOP/s.
+- **Cache effect.** At scale 16 the working set (8–9 MiB) fits the 16 MiB L3, and GAP reaches 5.1–5.7 GFLOP/s, above the DRAM roof. At scale 18 (32–36 MiB) it drops to 4.1–4.6 GFLOP/s and the cache-miss rate jumps from 3–4% to 23–47%.
+- **Components** spends about a fifth of its samples inside libgomp (barriers and scheduling: two barrier-ended loops per round). Its Karp–Flatt serial fraction at 8 threads is 0.07–0.14; PageRank and Triangles are at most 0.05. Karp–Flatt: e = (1/S − 1/p) ÷ (1 − 1/p).
+- **Triangles** misses cache even at scale 16 (31–46%, against 3–6% for the others): each edge's merge reads a different neighbour row.
+- **Link to our work.** The hot lines are exactly what we patched: PageRank's gather loop (v1/v2 ranges), CC's hooking loop (edge ranges), TC's merge (binary search at 8× skew). The memory-bound PageRank explains why splitting work evenly by edge count (v1) did not help: time per edge depends on cache misses, not on the count.
+
+**Showing it in the viva:** open [results/gap_v1_profile/hotspots.csv](results/gap_v1_profile/hotspots.csv), [counters.csv](results/gap_v1_profile/counters.csv) and [roofline.csv](results/gap_v1_profile/roofline.csv), or a raw report such as [raw/hot_line_pr_gap_kron_65536.txt](results/gap_v1_profile/raw/hot_line_pr_gap_kron_65536.txt). Do not re-run the profile live; it installs perf in a container and takes several minutes.
+
 ## 5. Numbers to know
 
 R×T means R ranks × T threads per rank. All times are median solve times.
 
 | Claim | Value | Source |
 |---|---|---|
-| Equal cores, 4×1 ÷ 2×2 (above 1 means threads win) | PageRank 1.18–2.01×, Triangles 1.10–1.55×, Components 0.81–1.02× | Report Table 4 |
+| Equal cores, 4×1 ÷ 2×2 (above 1 means threads win) | PageRank 1.18–2.01×, Triangles 1.10–1.55×, Components 0.81–1.02× | Report Table 5 |
 | Threads beat the one-thread run at the same rank count | 45 of 48 configurations | Report section 8 |
-| Beat stock GAP at equal workers | hybrids 5 of 48 (all at 1×2); R×1 points 5 of 36 | Report Table 5 |
-| All 8 cores (4×2) against GAP at 8 threads | 0.05–0.37× | Report Table 5 |
+| Beat stock GAP at equal workers | hybrids 5 of 48 (all at 1×2); R×1 points 5 of 36 | Report Table 6 |
+| All 8 cores (4×2) against GAP at 8 threads | 0.05–0.37× | Report Table 6 |
 | 2×4 against 4×2 at 8 workers | 2×4 faster for PageRank 4 of 4, Triangles 4 of 4, Components 0 of 4 | Report section 7c |
-| Scale-18 check, GAP 8T ÷ 4×2 (scale 16 → 18) | PageRank 0.37→0.55× (Kron), 0.30→0.47× (Urand); Components and Triangles flat (0.05–0.24×) | Report Table 8, [results/gap_v1_scale18](results/gap_v1_scale18/summary.csv) |
+| Scale-18 check, GAP 8T ÷ 4×2 (scale 16 → 18) | PageRank 0.37→0.55× (Kron), 0.30→0.47× (Urand); Components and Triangles flat (0.05–0.24×) | Report Table 9, [results/gap_v1_scale18](results/gap_v1_scale18/summary.csv) |
 | Scale 18: 2×2 against GAP at 4 threads, PageRank Kron | 1.17× (hybrid faster) | Report section 7f |
+| PageRank arithmetic intensity / DRAM roof | 0.13 flop/byte; 3.7 GFLOP/s at 28.7 GB/s STREAM | Report Table 3 paragraph, [roofline.csv](results/gap_v1_profile/roofline.csv) |
+| GAP PageRank achieved, scale 16 → 18 | 5.1–5.7 → 4.1–4.6 GFLOP/s | [roofline.csv](results/gap_v1_profile/roofline.csv) |
 | Inputs | Kron/Urand at scales 14, 16 (main) and 18 (check); Kron 18 = 173,984 vertices / 7.61M arcs | Report Table 1 and section 7f |
 
 ## 6. Likely viva questions
@@ -187,6 +212,10 @@ R×T means R ranks × T threads per rank. All times are median solve times.
 9. **Why did PageRank v1 get slower than GAP?** A static split by edge count can't adapt to uneven time per edge. v2 restored dynamic scheduling but still missed the 0.90× rule.
 10. **What would you do next?** Run on real multi-node hardware; parallelize or distribute setup; send each rank only the PageRank contributions it needs instead of Allgatherv; consider SV for high-diameter graphs.
 11. **Was AI used?** Yes: OpenAI Codex and Anthropic's Claude Code, as disclosed in the report and README. The team reviewed the code, and every number comes from recorded runs.
+12. **Did you profile?** Yes, stock GAP with Linux perf (sampling and hardware counters) at 8 threads. One source line takes about half the samples in each kernel: pr.cc:49 (55–62%), cc.cc:55 (48–52%), tc.cc:55–61 (46–53%). Report Table 3.
+13. **Is PageRank compute-bound or memory-bound?** Memory-bound: 0.13 flop/byte against a ridge point of about 26. It beats the 3.7 GFLOP/s DRAM roof at scale 16 only because the graph fits in L3; at scale 18 it falls to 4.1–4.6 GFLOP/s.
+14. **What limits Components' scaling?** Synchronization: about a fifth of its samples are in libgomp, and its Karp–Flatt serial fraction (0.07–0.14) is the highest of the three kernels.
+15. **What did the instructor ask at the proposal defense?** To combine MPI and OpenMP. That is why all three kernels have hybrid MPI+OpenMP backends (report section 3).
 
 ## 7. Prep checklist
 
@@ -194,4 +223,5 @@ R×T means R ranks × T threads per rank. All times are median solve times.
 - [ ] `python3 scripts/check_report.py` prints three PASS lines.
 - [ ] Each member can explain one kernel from the code (section 3) and answer questions 1–6 without notes.
 - [ ] Each member knows the headline numbers in section 5 and where each comes from.
+- [ ] One member can explain the profile and Roofline (Table 3 and the paragraph after it) and open the CSVs.
 - [ ] Open the deck at [docs/defense/Noxans_Final_Defense.pdf](docs/defense/Noxans_Final_Defense.pdf) and the report at [REPORT.md](REPORT.md) before the viva starts.
