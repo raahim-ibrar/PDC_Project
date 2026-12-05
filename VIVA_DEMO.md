@@ -71,7 +71,7 @@ Afterwards, stop the cluster: `docker compose -f cluster/compose.yaml stop`.
 
 **If the live demo fails:**
 - show `results/gap_v1_hybrid/verification.csv` (48 PASS rows) and `results/gap_v1_scale18/verification.csv` (18 PASS rows);
-- then run `python3 scripts/check_report.py` (plain Python, no Docker). It recomputes every report table from the CSVs and prints three PASS lines.
+- then run `python3 scripts/check_report.py` (plain Python, no Docker). It recomputes every report table from the CSVs and prints four PASS lines.
 
 ## 3. How the code works
 
@@ -242,7 +242,7 @@ R×T means R ranks × T threads per rank. All times are median solve times.
 3. **Why do threads beat ranks for PageRank and Triangles but not Components?** Fewer ranks means smaller all-gathers (PageRank) and fewer remote row fetches (Triangles). Components is dominated by the per-round label exchange and by serial setup, and threads shorten neither.
 4. **Why does GAP still win?** It sends no messages and has no setup phase. Our containers share one PC's cores and memory bandwidth, and they communicate over TCP.
 5. **Is it just because your graphs are small?** No. At scale 18, PageRank's gap narrows because its gathered data grows with vertices while its compute grows with edges. The Components and Triangles ratios stay flat because their communication grows with the graph.
-6. **Is the timing fair?** Setup (conversion and distribution) is inside the timer. Verification and printing are outside it. Each run uses 2 blocks × 8 trials with a discarded warm-up, and the block order is reversed in block 2. Each phase time is the maximum over ranks.
+6. **Is the timing fair?** Comparisons with GAP use solve time, because GAP's timer excludes building the graph. Setup (conversion and distribution) is timed separately and included in total time. Verification and printing are outside it. Each run uses 2 blocks × 8 trials with a discarded warm-up, and the block order is reversed in block 2. Each phase time is the maximum over ranks.
 7. **How do you know the answers are right?**
    - GAP's own verifiers check its results.
    - graphbench checks every trial against an independent serial solver: push-style PageRank, union-find for CC, and brute force or serial counting for TC.
@@ -250,7 +250,7 @@ R×T means R ranks × T threads per rank. All times are median solve times.
 8. **What does "fused" PageRank mean?** The error and the next dangling mass travel in one Allreduce, so an iteration needs 2 collectives instead of 3.
 9. **Why did PageRank v1 get slower than GAP?** A static split by edge count can't adapt to uneven time per edge. v2 restored dynamic scheduling but still missed the 0.90× rule.
 10. **What would you do next?** Run on real multi-node hardware; parallelize or distribute setup; send each rank only the PageRank contributions it needs instead of Allgatherv; consider SV for high-diameter graphs.
-11. **Was AI used?** Yes: OpenAI Codex and Anthropic's Claude Code, as disclosed in the report and README. The team reviewed the code, and every number comes from recorded runs.
+11. **Was AI used?** Yes. Codex and Claude Code assisted with implementation, benchmark automation, verification, and report and slide preparation. The team reviewed the code, and every reported result comes from the recorded runs.
 12. **Did you profile?** Yes, stock GAP with Linux perf (sampling and hardware counters) at 8 threads. One source line takes about half the samples in each kernel: pr.cc:49 (55–62%), cc.cc:55 (48–52%), tc.cc:55–61 (46–53%). Report Table 3.
 13. **Is PageRank compute-bound or memory-bound?** Memory-bound: 0.13 flop/byte against a ridge point of about 26. It beats the 3.7 GFLOP/s DRAM roof at scale 16 only because the graph fits in L3; at scale 18 it falls to 4.1–4.6 GFLOP/s.
 14. **What limits Components' scaling?** Synchronization: about a fifth of its samples are in libgomp, and its Karp–Flatt serial fraction (0.07–0.14) is the highest of the three kernels.
@@ -258,6 +258,96 @@ R×T means R ranks × T threads per rank. All times are median solve times.
 16. **How much do you communicate, and how does it scale?** PageRank sends 8n(R − 1) bytes per iteration. Components sends 4S to subscribe and at most 8S per round. Triangles sends 4Q + 4(Q + L) once. All of these grow with n(R − 1), so from 2 to 4 ranks the bytes grow 2.5–3.4× while compute per rank halves. The PMPI profile measured exactly these bytes.
 17. **Where does your MPI time go?** For PageRank, the Allgatherv (45–77% of solve time is MPI). For Components and Triangles, mostly waiting for the slowest rank at the first Alltoall of each exchange, which is load imbalance rather than bandwidth.
 18. **What does Amdahl's law say about your code?** Rank 0's graph conversion is serial: f = 0.92–0.95 for Components, so its whole trial can never speed up by more than 1.05–1.08×. Our measurements respect the bound at every multi-rank point.
+
+### Questions by rubric item
+
+These follow the self-assessment rubric. Questions 1–18 above still apply.
+
+#### A. Baseline, paper and theory
+
+19. **What is the GAP Benchmark Suite?** A benchmark specification and reference code for graph processing. It fixes the kernels, input graphs, trial rules and verifiers so that systems can be compared fairly.
+20. **Which kernels does GAP define, and which did you take?** Six: BFS, SSSP, PageRank, Connected Components, Betweenness Centrality and Triangle Counting. We took PageRank, Components and Triangles.
+21. **What did you simplify or leave out from the paper?** BFS, SSSP and BC; GAP's real-world graphs (we use only generated Kron and Urand); and its large scales (we use 14 and 16, with 18 as a check).
+22. **Kron against Urand?** Kron has a skewed degree distribution with a few very heavy vertices. Urand is uniform. Skew stresses load balance; Urand has little locality and makes each rank need almost every vertex.
+23. **What is CSR and why use it?** One offset array and one flat neighbor array. It is compact, and a vertex's neighbors are contiguous in memory.
+24. **Is your algorithm the same as GAP's?** Not for Components: GAP uses Shiloach–Vishkin hooking and compression, we use min-label propagation. PageRank is a pull iteration in both. Triangles counts ordered intersections in both, but GAP may relabel by degree first and our adaptive backend does not.
+25. **State Amdahl's law.** With serial fraction f and p workers, speedup ≤ 1/(f + (1 − f)/p). As p grows it approaches 1/f.
+26. **Amdahl against Gustafson?** Amdahl fixes the problem size. Gustafson lets the problem grow with p. Our R×T sweep is strong scaling (fixed size). The scale-18 check changes size at fixed worker counts, so it is not a weak-scaling study.
+27. **What is the Roofline model?** Attainable performance = min(peak compute, arithmetic intensity × memory bandwidth). The ridge point is where the two limits meet.
+28. **Why no Roofline for Components and Triangles?** They do almost no floating-point work; they compare and copy integers. We use the communication model and Amdahl bound instead.
+29. **How can GAP beat the DRAM roof?** The roof assumes data comes from main memory. At scale 16 the working set fits in the 16 MiB L3.
+30. **What is Karp–Flatt for?** It estimates the serial fraction from measured speedup: e = (1/S − 1/p)/(1 − 1/p). It includes overhead such as synchronization, not only truly serial code.
+
+#### B. Parallel design, dependencies and optimization
+
+31. **What type of parallelism is this?** Data parallelism on a MIMD machine in SPMD style: every rank runs the same program on its own rows, and threads split those rows.
+32. **Why a hybrid instead of pure MPI?** Threads in a rank share one copy of the gathered data and send no messages among themselves. Fewer ranks means less traffic.
+33. **Where are the loop-carried dependencies?** Between iterations or rounds. PageRank and Components read the previous round's values, so the vertices within one round are independent. Triangle rows are independent; only the count is combined.
+34. **Jacobi against Gauss–Seidel?** Jacobi reads only last round's values: deterministic and race-free, but it may need more rounds. Gauss–Seidel uses fresh values immediately and often converges faster, but results depend on ordering.
+35. **Why a reduction, not `critical` or `atomic`?** Each thread sums privately and the results are combined once at the end, so threads don't contend on every update.
+36. **Why static scheduling in PageRank but dynamic in Components and Triangles?** Row costs vary. Triangles uses chunks of 64 and Components 256. PageRank uses static for low overhead; on skewed graphs it can leave threads unbalanced.
+37. **What synchronizes the ranks?** The collectives. Every rank must call them in the same order. The fused Allreduce also makes all ranks stop in the same iteration.
+38. **Can your code deadlock?** It uses collectives, with no hand-matched send/receive pairs. All ranks take the same branches because the stop decision comes from an Allreduce.
+39. **Why `Allgatherv` and `Alltoallv`, not the plain versions?** Ranks send different amounts: block sizes and request lists differ.
+40. **What does not scale in memory?** Each rank keeps arrays with one entry per vertex (labels, gathered contributions), and rank 0 loads the whole graph.
+41. **What is your own contribution beyond the paper?** The hybrid MPI+OpenMP versions of three kernels, the fused reduction, subscription-based label exchange, one-time remote row fetch with adaptive intersection, the GAP patches, and the analysis.
+
+#### C. Correctness: do these on paper
+
+| Fixture | Graph | PageRank | Components | Triangles |
+|---|---|---|---|---|
+| [cycle](data/cycle.txt) | 0→1→2→0 | 1/3 each | 1 | 1 |
+| [dangling](data/dangling.txt) | 0→1 | 0.3509, 0.6491 | 1 | 0 |
+| [isolated](data/isolated.txt) | 0↔1, 2→2, vertex 3 alone | 20/63 for 0, 1, 2; 1/21 for 3 | 3 | 0 |
+| [triangles](data/triangles.txt) | edges listed in section 2 | not needed | 3 | 2 |
+| [triangle_skew](data/triangle_skew.txt) | 0→1…10, 1→10, vertex 11 alone | 0 and 11: 0.0726; 1–9: 0.0788; 10: 0.1457 | 2 | 1 |
+
+- **PageRank by hand:** let D be the total rank of vertices with no out-edges, and b = 0.15/n + 0.85 D/n. Then r(v) = b + 0.85 Σ r(u)/out(u) over edges u→v. Write every rank in terms of b and use "ranks sum to 1".
+- **Components by hand:** ignore direction. Each vertex starts with its own number and repeatedly takes the smallest label among itself and its neighbors.
+- **Triangles by hand:** ignore direction and self-loops. List each vertex's higher-numbered neighbors; for each v in u's list, count later entries of u's list that are in v's list.
+
+42. **Walk through `dangling`.** Vertex 1 is dangling. r0 = b and r1 = 1.85 b, so b = 1/2.85.
+43. **Why is `triangle_skew` there?** Row 0 has 10 higher neighbors and row 1 has one, so the intersection is very uneven and the adaptive code binary-searches.
+44. **How do you compare floating-point answers?** Not bit for bit. The ranks must sum to 1, differ from the serial reference by at most 1e-6 in L1, and have a push residual below 1e-4.
+45. **Components and triangle checks?** Exact: identical labels from union-find, and an identical triangle count.
+46. **Which edge cases?** Dangling and isolated vertices, self-loops, duplicate edges, empty rank partitions and skewed rows. A graph with zero vertices is rejected.
+47. **Does passing tests prove there are no races?** No. We argue it from the design and repeated runs. We did not run a race detector.
+
+#### D. Performance method and analysis
+
+48. **Why medians and IQR?** A single slow trial moves a mean a lot but barely moves a median. The IQR shows spread.
+49. **Why a warm-up and a reversed second block?** The warm-up removes first-run effects such as cold caches and new connections. Reversing the order reduces bias from drift during a session.
+50. **Which time do you compare with GAP?** Solve time. GAP's timer excludes loading and building the graph. Our setup is timed and reported separately, and it is large for Components.
+51. **Speedup and efficiency, as you define them?** S = stock GAP's 1-thread median ÷ our time, and E = S/p. This measures cost against the baseline, not self-scaling.
+52. **How can efficiency exceed 100%?** The reference is GAP at 1 thread. Where our code with one core per worker is faster than that reference, S can exceed p (up to 107% at 1×2).
+53. **What is IPC and what does a low value mean?** Instructions per cycle. Low values with many cache misses mean the cores are waiting for memory.
+54. **What is libgomp time?** Time inside the OpenMP runtime, mostly synchronization and scheduling.
+55. **Sampling against counters?** Sampling shows where time goes by line. Counters give totals such as cycles and misses.
+56. **Biggest bottleneck per kernel in your code?** PageRank: the Allgatherv. Components: serial setup, then waiting in the exchange. Triangles: counting itself dominates solve time; imbalance shows up as waiting.
+57. **Would real separate machines help or hurt?** Each node would add cores and memory bandwidth, but messages would cross a real network. We did not measure it.
+
+#### E. Report, reproducibility and disclosure
+
+58. **How does someone reproduce your results?** README and the Reproduce section of the report: build the cluster image, generate and checksum the inputs, run the runner scripts, then `python3 scripts/check_report.py`.
+59. **How do you know the report numbers match the data?** `check_report.py` recomputes the tables from the CSVs and fails on a mismatch.
+60. **Which libraries and sources?** GAP v1.0 under its license, Open MPI, OpenMP, Docker; VEBO as related work.
+61. **What did AI do?** Codex and Claude Code assisted with implementation, benchmark automation, verification, and report and slide preparation. If asked about a specific file or script, answer truthfully about how it was written, then show that you understand it.
+
+#### F. Demo and individual readiness
+
+62. **Show correctness live.** Run demo steps 2–4 and compare with the hand-worked answers above.
+63. **Show the baseline on the same input.** Point to report Table 4: stock GAP passes its verifier on the cycle. We don't run GAP live.
+64. **Show a profiling result.** Open [raw/hot_line_pr_gap_kron_65536.txt](results/gap_v1_profile/raw/hot_line_pr_gap_kron_65536.txt) and point at pr.cc:49.
+65. **What did you personally do?** Answer from the table below.
+66. **What would you change with two more weeks?** Distributed graph loading, edge-balanced rank partitions, a race-detector run, and a test on separate machines.
+
+| Member | Tasks I did | File I can explain line by line | Result I can defend |
+|---|---|---|---|
+| Raahim Ibrar | (fill in) | (fill in) | (fill in) |
+| Talal Shahid | (fill in) | (fill in) | (fill in) |
+| Ibrahim Babar | (fill in) | (fill in) | (fill in) |
+
+Each member fills in only what they really did. An agent helping a teammate must not invent entries.
 
 ## 7. Self-assessment marks and how to defend them
 
@@ -293,7 +383,7 @@ Our self-assessment total is **65.5 / 70**. For each item, this section says why
 | Item | Mark | Why full / why cut |
 |---|---|---|
 | D1 Setup reported | 2/2 | **Full.** Report §6 gives the CPU (Ryzen 9 6900HX, 8C/16T), RAM, WSL/Docker, GCC 13.3, Open MPI 4.1.6, flags, graph sizes and the protocol (2 blocks × 8 trials, warm-ups discarded, order reversed, medians with IQRs). |
-| D2 Profiling | 3/3 | **Full.** Two profiles. Stock GAP: Linux perf gives the hot source lines, OpenMP runtime share, IPC and cache-miss rates (Report Table 3, deck slide 6). Our own MPI and hybrid code: a PMPI interposition profiler we wrote, like mpiP ([scripts/mpi_profile.cpp](scripts/mpi_profile.cpp)), records time and bytes per collective and per phase for every rank (Report Table 5, deck slide 7, [results/gap_v1_mpi_profile](results/gap_v1_mpi_profile/)). If pushed: it is a lightweight custom profiler, not mpiP or Score-P themselves, and it does not trace individual messages over time.
+| D2 Profiling | 3/3 | **Full.** Two profiles. Stock GAP: Linux perf gives the hot source lines, OpenMP runtime share, IPC and cache-miss rates (Report Table 3, deck slide 6). Our own MPI and hybrid code: a PMPI interposition profiler in the repo, like mpiP ([scripts/mpi_profile.cpp](scripts/mpi_profile.cpp)), records time and bytes per collective and per phase for every rank (Report Table 5, deck slide 7, [results/gap_v1_mpi_profile](results/gap_v1_mpi_profile/)). If pushed: it is a lightweight custom profiler, not mpiP or Score-P themselves, and it does not trace individual messages over time.
 | D3 Speedup and scaling | 3/3 | **Full.** Equal-cores table, R×T sweep against GAP at equal workers, parallel efficiency, patched versus stock GAP at 1–8 threads, and a scale-18 check. `check_report.py` recomputes every table from the raw trials. |
 | D4 Bottleneck analysis | 2/2 | **Full.** The Roofline puts PageRank's 0.13 flop/byte against a STREAM-measured 28.7 GB/s (a DRAM roof of 3.7 GFLOP/s). It explains why scale 16 beats that roof (the graph fits the 16 MiB L3) and scale 18 drops (cache misses 3–4% → 23–47%). Components' bottleneck is shown three ways: a fifth of its samples in libgomp, the highest Karp–Flatt serial fraction (0.07–0.14), and setup at 88–91% of its total time at scale 18. |
 
@@ -312,7 +402,7 @@ Our self-assessment total is **65.5 / 70**. For each item, this section says why
 | F1 Builds and runs | 2/2 | **Full.** The cluster image builds from the current source, and the demo dry run passed with the expected output (section 2). |
 | F2 Live demo | 1.5/2 | **Why high:** a live 4-container MPI smoke test and the three hybrid kernels at 4×2 on hand-checkable inputs, each self-verifying. **Why not 2:** we don't run stock GAP or a timed benchmark live (each takes minutes), so performance claims come from the recorded CSVs, not from the demo. |
 | F3 Explaining results | 2/2 | **Full.** Every member should be able to give the headline results (section 5) and the profiling and Roofline story (section 4 and deck slides 6–7). |
-| F4 Viva answers | 3/4 | **Why 3:** questions 1–18 in section 6 are prepared. **Why not 4:** this mark depends on each member's answers. Individual contributions are not recorded per member in the report, and the git history is mostly one author. Each member should be ready to explain the parts they worked on. |
+| F4 Viva answers | 3/4 | **Why 3:** questions 1–66 in section 6 are prepared. **Why not 4:** this mark depends on each member's answers. Individual contributions are not recorded per member in the report, and the git history is mostly one author. Each member should be ready to explain the parts they worked on. |
 
 ### If the examiner pushes on a cut mark
 
@@ -324,10 +414,11 @@ Our self-assessment total is **65.5 / 70**. For each item, this section says why
 ## 8. Prep checklist
 
 - [ ] Do a demo dry run on the project PC; every expected output in section 2 matches.
-- [ ] `python3 scripts/check_report.py` prints three PASS lines.
+- [ ] `python3 scripts/check_report.py` prints four PASS lines.
 - [ ] Each member can explain one kernel from the code (section 3) and answer questions 1–6 without notes.
 - [ ] Each member knows the headline numbers in section 5 and where each comes from.
 - [ ] One member can explain the profile and Roofline (Table 3 and the paragraph after it) and open the CSVs.
+- [ ] Each member works the five fixtures on paper and fills in their row of the contribution table (section 6).
 - [ ] Each member has read section 7 and can say why each mark was cut.
 - [ ] One member can explain the communication model, the MPI profile and the Amdahl bound (report §6, Table 5; section 4 here).
 - [ ] Open the deck at [docs/defense/Noxans_Final_Defense.pdf](docs/defense/Noxans_Final_Defense.pdf) and the report at [REPORT.md](REPORT.md) before the viva starts.
