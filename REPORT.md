@@ -241,4 +241,4 @@ Each run writes the input manifest, verification results, every measured trial, 
 
 ### AI assistance
 
-OpenAI Codex and Anthropic's Claude Code assisted with implementation, benchmark automation, verification, and report and slide preparation. Claude Code wrote the hybrid Components and Triangles backends, the PageRank v2 patch, and their benchmark runners under the team's direction. The team reviewed the code, and every reported result comes from the recorded runs.
+Codex and Claude Code assisted with implementation, benchmark automation, verification, and report and slide preparation. The team reviewed the code, and every reported result comes from the recorded runs.
