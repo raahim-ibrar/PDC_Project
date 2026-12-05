@@ -261,7 +261,7 @@ R×T means R ranks × T threads per rank. All times are median solve times.
 
 ## 7. Self-assessment marks and how to defend them
 
-Our self-assessment total is **66 / 70**. For each item, this section says why we claimed full marks or why we cut them. Every full mark points to evidence in the repository that can be opened during the viva. Every cut names a real gap. Admit the gap if asked; don't argue for more. "Report §n" means a section of [REPORT.md](REPORT.md).
+Our self-assessment total is **65.5 / 70**. For each item, this section says why we claimed full marks or why we cut them. Every full mark points to evidence in the repository that can be opened during the viva. Every cut names a real gap. Admit the gap if asked; don't argue for more. "Report §n" means a section of [REPORT.md](REPORT.md).
 
 ### A. Problem and baseline (10 / 10)
 
