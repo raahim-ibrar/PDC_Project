@@ -179,7 +179,7 @@ We profiled stock GAP v1.0 at 8 threads with Linux perf 6.8 on Kron and Urand at
 
 **Showing it in the viva:** open [results/gap_v1_profile/hotspots.csv](results/gap_v1_profile/hotspots.csv), [counters.csv](results/gap_v1_profile/counters.csv) and [roofline.csv](results/gap_v1_profile/roofline.csv), or a raw report such as [raw/hot_line_pr_gap_kron_65536.txt](results/gap_v1_profile/raw/hot_line_pr_gap_kron_65536.txt). Do not re-run the profile live; it installs perf in a container and takes several minutes.
 
-### Cost models and MPI profile of our code (report §6, Table 5)
+### Cost models and MPI profile of our code (report §6, Table 5; deck slide 7)
 
 **Communication model.** Rows are split into R equal vertex blocks. Counting from the code in `distributed.hpp`:
 
@@ -293,7 +293,7 @@ Our self-assessment total is **66 / 70**. For each item, this section says why w
 | Item | Mark | Why full / why cut |
 |---|---|---|
 | D1 Setup reported | 2/2 | **Full.** Report §6 gives the CPU (Ryzen 9 6900HX, 8C/16T), RAM, WSL/Docker, GCC 13.3, Open MPI 4.1.6, flags, graph sizes and the protocol (2 blocks × 8 trials, warm-ups discarded, order reversed, medians with IQRs). |
-| D2 Profiling | 3/3 | **Full.** Two profiles. Stock GAP: Linux perf gives the hot source lines, OpenMP runtime share, IPC and cache-miss rates (Report Table 3, deck slide 6). Our own MPI and hybrid code: a PMPI interposition profiler we wrote, like mpiP ([scripts/mpi_profile.cpp](scripts/mpi_profile.cpp)), records time and bytes per collective and per phase for every rank (Report Table 5, [results/gap_v1_mpi_profile](results/gap_v1_mpi_profile/)). If pushed: it is a lightweight custom profiler, not mpiP or Score-P themselves, and it does not trace individual messages over time.
+| D2 Profiling | 3/3 | **Full.** Two profiles. Stock GAP: Linux perf gives the hot source lines, OpenMP runtime share, IPC and cache-miss rates (Report Table 3, deck slide 6). Our own MPI and hybrid code: a PMPI interposition profiler we wrote, like mpiP ([scripts/mpi_profile.cpp](scripts/mpi_profile.cpp)), records time and bytes per collective and per phase for every rank (Report Table 5, deck slide 7, [results/gap_v1_mpi_profile](results/gap_v1_mpi_profile/)). If pushed: it is a lightweight custom profiler, not mpiP or Score-P themselves, and it does not trace individual messages over time.
 | D3 Speedup and scaling | 3/3 | **Full.** Equal-cores table, R×T sweep against GAP at equal workers, parallel efficiency, patched versus stock GAP at 1–8 threads, and a scale-18 check. `check_report.py` recomputes every table from the raw trials. |
 | D4 Bottleneck analysis | 2/2 | **Full.** The Roofline puts PageRank's 0.13 flop/byte against a STREAM-measured 28.7 GB/s (a DRAM roof of 3.7 GFLOP/s). It explains why scale 16 beats that roof (the graph fits the 16 MiB L3) and scale 18 drops (cache misses 3–4% → 23–47%). Components' bottleneck is shown three ways: a fifth of its samples in libgomp, the highest Karp–Flatt serial fraction (0.07–0.14), and setup at 88–91% of its total time at scale 18. |
 
@@ -303,7 +303,7 @@ Our self-assessment total is **66 / 70**. For each item, this section says why w
 |---|---|---|
 | E1 Report | 4/4 | **Full.** 6 body pages plus references, covering design, theory, profiling and Roofline, correctness, method, results, limitations and AI disclosure. Every number is checked against the CSVs by `scripts/check_report.py`. |
 | E2 Reproducibility | 3/3 | **Full.** README run instructions, scripted runners (benchmark, hybrid, scale 18, profile), input manifests with sha256, raw trials checked in, `check_report.py`. |
-| E3 Presentation materials | 3/3 | **Full.** 8-slide deck with speaker notes and timings, references, and AI assistance disclosed in the report, README and deck. |
+| E3 Presentation materials | 3/3 | **Full.** 9-slide deck with speaker notes and timings, references, and AI assistance disclosed in the report, README and deck. |
 
 ### F. Demo and viva (8.5 / 10)
 
@@ -311,7 +311,7 @@ Our self-assessment total is **66 / 70**. For each item, this section says why w
 |---|---|---|
 | F1 Builds and runs | 2/2 | **Full.** The cluster image builds from the current source, and the demo dry run passed with the expected output (section 2). |
 | F2 Live demo | 1.5/2 | **Why high:** a live 4-container MPI smoke test and the three hybrid kernels at 4×2 on hand-checkable inputs, each self-verifying. **Why not 2:** we don't run stock GAP or a timed benchmark live (each takes minutes), so performance claims come from the recorded CSVs, not from the demo. |
-| F3 Explaining results | 2/2 | **Full.** Every member should be able to give the headline results (section 5) and the profiling and Roofline story (section 4 and deck slide 6). |
+| F3 Explaining results | 2/2 | **Full.** Every member should be able to give the headline results (section 5) and the profiling and Roofline story (section 4 and deck slides 6–7). |
 | F4 Viva answers | 3/4 | **Why 3:** questions 1–18 in section 6 are prepared. **Why not 4:** this mark depends on each member's answers. Individual contributions are not recorded per member in the report, and the git history is mostly one author. Each member should be ready to explain the parts they worked on. |
 
 ### If the examiner pushes on a cut mark
