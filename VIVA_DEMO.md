@@ -377,9 +377,9 @@ These follow the self-assessment rubric. Questions 1–18 above still apply.
 
 | Member | Tasks I did | File I can explain line by line | Result I can defend |
 |---|---|---|---|
-| Raahim Ibrar | (fill in) | (fill in) | (fill in) |
-| Talal Shahid | (fill in) | (fill in) | (fill in) |
-| Ibrahim Babar | (fill in) | (fill in) | (fill in) |
+| Raahim Ibrar | Wrote the code; ran everything on their machine; report and slides (shared) | (fill in) | (fill in) |
+| Talal Shahid | Made and ran the benchmarks; report and slides (shared) | (fill in) | (fill in) |
+| Ibrahim Babar | Correctness checks, edge cases and testing; report and slides (shared) | (fill in) | (fill in) |
 
 Each member fills in only what they really did. An agent helping a teammate must not invent entries.
 

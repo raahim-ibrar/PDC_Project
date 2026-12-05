@@ -239,6 +239,10 @@ sh scripts/run_gap_v1.sh gap-v1-source.tar.gz --mpi-only \
 
 Each run writes the input manifest, verification results, every measured trial, and a summary of medians, IQRs, and per-block medians. `scripts/check_report.py` recomputes every table in this report from those CSVs.
 
+### Individual contributions
+
+**Raahim Ibrar:** wrote the code; all runs were on Raahim's machine. **Talal Shahid:** made and ran the benchmarks. **Ibrahim Babar:** checked correctness, including edge cases and testing. The report and slides were a collaborative effort.
+
 ### AI assistance
 
 Codex and Claude Code assisted with implementation, benchmark automation, verification, and report and slide preparation. The team reviewed the code, and every reported result comes from the recorded runs.

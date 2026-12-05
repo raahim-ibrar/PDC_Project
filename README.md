@@ -2,6 +2,18 @@
 
 CS-3006, Section B, Paper 5. Raahim Ibrar (23i-0612), Talal Shahid (23i-0594), and Ibrahim Babar (23i-0040).
 
+## Individual contributions
+
+| Member | Contribution |
+|---|---|
+| Raahim Ibrar | Wrote the code; all runs were on Raahim's machine. |
+| Talal Shahid | Made and ran the benchmarks. |
+| Ibrahim Babar | Checked correctness, including edge cases and testing. |
+
+The report and slides were a collaborative effort.
+
+## Overview
+
 We use the paper’s unmodified GAP v1.0 OpenMP code as the performance baseline for both contributions. The main contribution is a hybrid MPI+OpenMP implementation of the three kernels in [distributed.hpp](PDC_Project/distributed.hpp), run through [graphbench.cpp](PDC_Project/graphbench.cpp) across four Docker containers on one PC. MPI ranks own contiguous CSR rows, an OpenMP team inside each rank processes them, and only the main thread calls MPI (`MPI_THREAD_FUNNELED`). The secondary contribution is the [OpenMP patch](experiments/gap_v1/kernels.patch) to GAP's own kernels. The independent serial solvers verify results.
 
 | Kernel | Hybrid MPI+OpenMP backend (one thread per rank gives the R×1 version) | Change to GAP v1.0 |
