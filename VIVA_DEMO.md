@@ -156,6 +156,40 @@ The patches are in [experiments/gap_v1/kernels.patch](experiments/gap_v1/kernels
 
 Source: [results/gap_v1/summary.csv](results/gap_v1/summary.csv) and [results/gap_v1_pr_overdecomp/summary.csv](results/gap_v1_pr_overdecomp/summary.csv).
 
+### Why we did and didn't get improvements
+
+Speedup = stock GAP time ÷ our time at the same thread or worker count. Above 1.00× is an improvement. In the viva, keep **measured** facts apart from **our explanation**: most explanations were not isolated by a separate experiment.
+
+#### GAP patches
+
+| Patch | Result | Measured | Our explanation |
+|---|---|---|---|
+| Triangles | Small gain | Geomean 1.033×, faster in 14 of 16, best 1.14× (Urand 16, 4T), worst 0.97× (Kron 14, 4T) | **Gain:** lower-ID prefix lengths are computed once, empty pairs are skipped, and very uneven pairs (8× or more) use binary search instead of a long merge. The merge is a hot loop (tc.cc:55–61, 46–53% of samples). **Why only small:** pairs of similar length still use GAP's merge, GAP's dynamic scheduling is unchanged, and memory misses remain (31–46%). We did not measure how often the binary search triggers. |
+| Components | Neutral | Geomean 1.011×, faster in 8 of 16, best 1.22× (Urand 14, 2T), worst 0.92× (Urand 14, 4T) | **Why no clear gain:** only the division of the hooking loop among threads changed. The algorithm, the memory accesses at the root check (cc.cc:55) and the path-compression phase are the same. A fifth of samples are in the OpenMP runtime, and the patch removes no barrier from the round loop. Ranges balanced by arcs do not guarantee balanced time. |
+| PageRank v1 | Slower | Geomean 0.948×, worst 0.64× (Urand 16, 4T) | **Why slower:** one fixed range per thread replaced GAP's `dynamic, 64`, so a thread that ran slow could not pass work to others. |
+| PageRank v2 | Recovered, tiny gain | Geomean 1.010×, faster in 10 of 16, best 1.39× (Kron 16, 2T), worst 0.86× (Urand 16, 8T) | **Why it recovered:** 4 ranges per thread handed out dynamically restore run-time balancing. **Why still little gain:** GAP already balances well and PageRank is memory-bound, so dividing work differently cannot reduce memory traffic. It misses the 0.90× rule in 2 of 16 (Urand 14 and 16 at 8T). |
+
+- **Control experiment for v1** ([summary.csv](results/gap_v1/summary.csv), mode `equal_vertices`): the same loop with equal vertex counts instead of edge weighting reached a geomean of only 0.938× against stock. So the loss is not mainly caused by the edge weighting; the changed loop with one static range per thread already loses. Edge weighting was slightly better than equal counts (geomean 1.01×, 14 of 16), but much worse on Urand 16 at 4T (stock 4.025 ms, equal 4.290 ms, edge-balanced 6.260 ms). We have not explained that cell.
+- **Single large cells** such as 1.39× or 1.22× should not be presented as the typical gain. Quote the geomean.
+- v1 and v2 come from different sessions; v2 was compared with stock GAP re-run in its own session.
+
+#### Our hybrids
+
+| Comparison | Result | Why |
+|---|---|---|
+| 2×2 against 4×1, PageRank | Better, 1.18–2.01× | Half the ranks means a third of the Allgatherv bytes (8n(R − 1): R = 2 against 4), while the same four cores compute. |
+| 2×2 against 4×1, Triangles | Better, 1.10–1.55× | Fewer ranks request fewer remote rows, and `dynamic, 64` threads share uneven rows inside a rank. |
+| 2×2 against 4×1, Components | No gain, 0.81–1.02× | Bytes also fall with fewer ranks, but solve time does not follow them here. Each round still has its collectives and waiting, and threads speed up only the local label loop, which adds its own barrier each round. |
+| Adding a second thread at the same rank count | Better in 45 of 48 | Twice the cores with no extra messages. This is not an equal-cores comparison. |
+| 2×4 against 4×2 | Better for PageRank and Triangles (4 of 4 each), worse for Components (0 of 4) | Same reasons as above for PageRank and Triangles. For Components the exchange dominates and more threads per rank did not help. |
+| Against stock GAP, R×T | Mostly worse; hybrids ahead in only 5 of 48, all at 1×2 | GAP shares memory, sends no messages and has no distribution step. Our ranks exchange data over TCP between containers on one PC, and extra ranks add no memory bandwidth. At 1×2 no data crosses between ranks. |
+| Total time, Components and Triangles | Limited | Rank 0 converts the graph alone (setup). Components' serial share f = 0.92–0.95 caps its whole-trial speedup at about 1.08×. Triangles has f = 0.14–0.62. |
+| Scale 18 against scale 16 | PageRank closer to GAP; Components and Triangles about flat | PageRank's gathered data grows with vertices while compute grows with edges. The other two have exchanges that grow with the graph. GAP's own PageRank also slows once data leaves the L3 cache, which may contribute. |
+
+**One-sentence answer:** we improved where we removed communication or wasted comparisons (threads instead of ranks, binary search on uneven lists), and we did not improve where the cost stayed the same (GAP's well-balanced loops, memory traffic, serial setup and per-round synchronization).
+
+We do not claim separate gains for the fused Allreduce, the subscription-based exchange or the adaptive intersection inside our hybrids from this section; show a specific measurement before claiming one.
+
 ### Profiling stock GAP: hotspots and Roofline (report Table 3)
 
 We profiled stock GAP v1.0 at 8 threads with Linux perf 6.8 on Kron and Urand at scales 16 and 18.
