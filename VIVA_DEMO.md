@@ -35,15 +35,14 @@ On any other Linux machine you need Git, Docker Engine, Docker Compose v2 and Py
 
 ### Demo steps (about 3 minutes)
 
-Every command below starts with this prefix, shortened to `$X` here:
-`docker compose -f cluster/compose.yaml exec -T -u mpi node1`
+Every command below is complete. Copy one line at a time into the WSL shell, from `/mnt/d/Noxans-MPI`, with the cluster running.
 
 | # | What to run | What to point at |
 |---|---|---|
-| 1 | `$X /opt/noxans/run-mpi 4` | Four distinct container hostnames and `MPI_Allreduce sum = 10 (PASS)`. This proves 4 MPI ranks run in 4 containers. |
-| 2 | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench pr /data/cycle.txt mpi-fused-hybrid 4 1` | PageRank at 4 ranks × 2 threads. `residual` is 0 and `iterations` is 1: the cycle 0→1→2→0 gives each vertex score 1/3. |
-| 3 | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench cc /data/triangles.txt mpi-sparse-hybrid 4 1` | `result_count` = **3** components: {0,1,2,3}, {4,5} and {6}. |
-| 4 | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench tc /data/triangles.txt mpi-adaptive-hybrid 4 1` | `result_count` = **2** triangles: (0,1,2) and (0,1,3). |
+| 1 | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4` | Four distinct container hostnames and `MPI_Allreduce sum = 10 (PASS)`. This proves 4 MPI ranks run in 4 containers. |
+| 2 | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench pr /data/cycle.txt mpi-fused-hybrid 4 1` | PageRank at 4 ranks × 2 threads. `residual` is 0 and `iterations` is 1: the cycle 0→1→2→0 gives each vertex score 1/3. |
+| 3 | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench cc /data/triangles.txt mpi-sparse-hybrid 4 1` | `result_count` = **3** components: {0,1,2,3}, {4,5} and {6}. |
+| 4 | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench tc /data/triangles.txt mpi-adaptive-hybrid 4 1` | `result_count` = **2** triangles: (0,1,2) and (0,1,3). |
 | 5 (optional) | Repeat 2–4 without `env OMP_NUM_THREADS=2` and with backends `mpi-fused`, `mpi-sparse`, `mpi-adaptive` | Same answers from the pure-MPI R×1 reference. |
 | 6 (optional) | `python3 scripts/benchmark_cluster.py --verify-only` | Runs every backend on every fixture, including the hybrids at 1, 2 and 4 ranks × 1 and 2 threads. |
 
@@ -71,13 +70,13 @@ How to read the rows:
 
 The fixtures prove correctness. The GAP graphs are what the report measures. The cluster mounts the folder `data/` next to `cluster/` as `/data`, so on the project PC the graphs are `/data/gap_kron_16384.txt`, `gap_urand_16384.txt`, `gap_kron_65536.txt`, `gap_urand_65536.txt` and the scale-18 pair `gap_kron_262144.txt` and `gap_urand_262144.txt`. (In the submission ZIP the four smaller ones are in `src/data/`. The generator is `scripts/generate_gap.py`.)
 
-Same command shape as above. Only the graph, the trial count and, for PageRank, the tolerance change. The arguments are `KERNEL GRAPH BACKEND WORKERS TRIALS [PR_TOLERANCE]`. Use 3 trials instead of the default 16 so it finishes in seconds. The tolerance must be at most 1e-4, which is what the GAP-scale runs use.
+Same command shape as above (all on one line). Only the graph, the trial count and, for PageRank, the tolerance change. The arguments are `KERNEL GRAPH BACKEND WORKERS TRIALS [PR_TOLERANCE]`. Use 3 trials instead of the default 16 so it finishes in seconds. The tolerance must be at most 1e-4, which is what the GAP-scale runs use.
 
 | Kernel | Hybrid (4 ranks × 2 threads) | Pure MPI (4 ranks × 1) |
 |---|---|---|
-| PageRank | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench pr /data/gap_kron_16384.txt mpi-fused-hybrid 4 3 1e-4` | `$X /opt/noxans/run-mpi 4 /opt/noxans/graphbench pr /data/gap_kron_16384.txt mpi-fused 4 3 1e-4` |
-| Components | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench cc /data/gap_kron_16384.txt mpi-sparse-hybrid 4 3` | `$X /opt/noxans/run-mpi 4 /opt/noxans/graphbench cc /data/gap_kron_16384.txt mpi-sparse 4 3` |
-| Triangles | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench tc /data/gap_kron_16384.txt mpi-adaptive-hybrid 4 3` | `$X /opt/noxans/run-mpi 4 /opt/noxans/graphbench tc /data/gap_kron_16384.txt mpi-adaptive 4 3` |
+| PageRank | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench pr /data/gap_kron_16384.txt mpi-fused-hybrid 4 3 1e-4` | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 /opt/noxans/graphbench pr /data/gap_kron_16384.txt mpi-fused 4 3 1e-4` |
+| Components | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench cc /data/gap_kron_16384.txt mpi-sparse-hybrid 4 3` | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 /opt/noxans/graphbench cc /data/gap_kron_16384.txt mpi-sparse 4 3` |
+| Triangles | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench tc /data/gap_kron_16384.txt mpi-adaptive-hybrid 4 3` | `docker compose -f cluster/compose.yaml exec -T -u mpi node1 /opt/noxans/run-mpi 4 /opt/noxans/graphbench tc /data/gap_kron_16384.txt mpi-adaptive 4 3` |
 
 Swap in `gap_urand_16384`, `gap_kron_65536`, `gap_urand_65536` or the scale-18 files to change the graph. Other backends use the same command: `mpi-balanced` (PageRank), `mpi-csr` (the full-label Components and merge-only Triangles baseline), `mpi-degree` and `mpi-degree-hybrid` (Triangles). See [cluster/README.md](cluster/README.md). The scale-18 graphs take longer, mostly because each trial is verified against the serial solver; use 1 trial there.
 
