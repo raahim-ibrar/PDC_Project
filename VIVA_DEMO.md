@@ -67,6 +67,37 @@ How to read the rows:
 - **Components:** 2 rounds, 3 components and 12 payload ints. In round 1, labels 1→0, 2→0, 3→0 and 5→4 are sent only to the ranks that subscribed to them. In round 2 nothing changes.
 - **Triangles:** 2 triangles.
 
+### Running the real datasets (if they ask)
+
+The fixtures prove correctness. The GAP graphs are what the report measures. The cluster mounts the folder `data/` next to `cluster/` as `/data`, so on the project PC the graphs are `/data/gap_kron_16384.txt`, `gap_urand_16384.txt`, `gap_kron_65536.txt`, `gap_urand_65536.txt` and the scale-18 pair `gap_kron_262144.txt` and `gap_urand_262144.txt`. (In the submission ZIP the four smaller ones are in `src/data/`. The generator is `scripts/generate_gap.py`.)
+
+Same command shape as above. Only the graph, the trial count and, for PageRank, the tolerance change. The arguments are `KERNEL GRAPH BACKEND WORKERS TRIALS [PR_TOLERANCE]`. Use 3 trials instead of the default 16 so it finishes in seconds. The tolerance must be at most 1e-4, which is what the GAP-scale runs use.
+
+| Kernel | Hybrid (4 ranks × 2 threads) | Pure MPI (4 ranks × 1) |
+|---|---|---|
+| PageRank | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench pr /data/gap_kron_16384.txt mpi-fused-hybrid 4 3 1e-4` | `$X /opt/noxans/run-mpi 4 /opt/noxans/graphbench pr /data/gap_kron_16384.txt mpi-fused 4 3 1e-4` |
+| Components | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench cc /data/gap_kron_16384.txt mpi-sparse-hybrid 4 3` | `$X /opt/noxans/run-mpi 4 /opt/noxans/graphbench cc /data/gap_kron_16384.txt mpi-sparse 4 3` |
+| Triangles | `$X /opt/noxans/run-mpi 4 env OMP_NUM_THREADS=2 /opt/noxans/graphbench tc /data/gap_kron_16384.txt mpi-adaptive-hybrid 4 3` | `$X /opt/noxans/run-mpi 4 /opt/noxans/graphbench tc /data/gap_kron_16384.txt mpi-adaptive 4 3` |
+
+Swap in `gap_urand_16384`, `gap_kron_65536`, `gap_urand_65536` or the scale-18 files to change the graph. Other backends use the same command: `mpi-balanced` (PageRank), `mpi-csr` (the full-label Components and merge-only Triangles baseline), `mpi-degree` and `mpi-degree-hybrid` (Triangles). See [cluster/README.md](cluster/README.md). The scale-18 graphs take longer, mostly because each trial is verified against the serial solver; use 1 trial there.
+
+Each trial prints one CSV row. Dry run on 2026-12-06 (4 ranks, 3 trials, headers omitted; timings are in ms and will differ):
+```text
+pr,mpi-fused-hybrid,4,12553,425860,1,4.438356,9,1.69069682144e-05,0,1.05106372302,0,1.443486,2.931279
+cc,mpi-sparse-hybrid,4,12553,425860,1,81.622614,6,0,6,0,145826,72.751079,8.788835
+tc,mpi-adaptive-hybrid,4,12553,425860,1,78.507428,0,0,2862425,0,0,34.036406,44.400349
+pr,mpi-fused,4,65536,2096552,1,13.418848,6,1.60339427117e-05,0,1.00053281828,0,4.54516,8.795088
+tc,mpi-adaptive-hybrid,4,65536,2096552,1,312.278169,0,0,5364,0,0,216.822867,95.387002
+```
+How to read them:
+- Columns 4 and 5 are vertices and CSR edges. `gap_kron_16384` has 12,553 non-isolated vertices and 425,860 edges.
+- `total_ms` is the whole trial: graph conversion, distribution and solve. `setup_ms` and `solve_ms` split it. Verification is outside the timer.
+- PageRank: `iterations` (9 here) and `residual`, which is below the 1e-4 tolerance.
+- Components: `iterations` is the number of label rounds, `result_count` is the number of components (6 here), and the 145,826 is the label payload ints sent.
+- Triangles: `result_count` is the triangle count (2,862,425 for Kronecker 16384, 5,364 for uniform-random 65536). The Kronecker graph has far more triangles because of its hub vertices.
+- Trial 1 is usually a little slower than trials 2 and 3 (warm-up).
+- The same graphs at 16 trials are in `results/gap_v1_hybrid/` and `results/gap_v1_scale18/`; the report tables come from those.
+
 Afterwards, stop the cluster: `docker compose -f cluster/compose.yaml stop`.
 
 **If the live demo fails:**
