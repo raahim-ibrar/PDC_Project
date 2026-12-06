@@ -288,9 +288,9 @@ R×T means R ranks × T threads per rank. All times are median solve times.
 | Equal cores, 4×1 ÷ 2×2 (above 1 means threads win) | PageRank 1.18–2.01×, Triangles 1.10–1.55×, Components 0.81–1.02× | Report Table 6 |
 | Threads beat the one-thread run at the same rank count | 45 of 48 configurations | Report section 8 |
 | Beat stock GAP at equal workers | hybrids 5 of 48 (all at 1×2); R×1 points 5 of 36 | Report Table 7 |
-| All 8 cores (4×2) against GAP at 8 threads | 0.05–0.37× | Report Table 7 |
+| All 8 cores (4×2) against GAP at 8 threads | 0.05–0.37× | Report Tables 7 and 8 |
 | 2×4 against 4×2 at 8 workers | 2×4 faster for PageRank 4 of 4, Triangles 4 of 4, Components 0 of 4 | Report section 7c |
-| Scale-18 check, GAP 8T ÷ 4×2 (scale 16 → 18) | PageRank 0.37→0.55× (Kron), 0.30→0.47× (Urand); Components and Triangles flat (0.05–0.24×) | Report Table 10, [results/gap_v1_scale18](results/gap_v1_scale18/summary.csv) |
+| Scale-18 check, GAP 8T ÷ 4×2 (scale 16 → 18) | PageRank 0.37→0.55× (Kron), 0.30→0.47× (Urand); Components and Triangles flat (0.05–0.24×) | Report Table 11, [results/gap_v1_scale18](results/gap_v1_scale18/summary.csv) |
 | Scale 18: 2×2 against GAP at 4 threads, PageRank Kron | 1.17× (hybrid faster) | Report section 7f |
 | PageRank arithmetic intensity / DRAM roof | 0.13 flop/byte; 3.7 GFLOP/s at 28.7 GB/s STREAM | Report Table 3 paragraph, [roofline.csv](results/gap_v1_profile/roofline.csv) |
 | GAP PageRank achieved, scale 16 → 18 | 5.1–5.7 → 4.1–4.6 GFLOP/s | [roofline.csv](results/gap_v1_profile/roofline.csv) |

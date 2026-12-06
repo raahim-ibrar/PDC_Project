@@ -144,7 +144,7 @@ Table 5. Modelled (= measured) bytes; mean rank MPI time ÷ solve time over the 
 
 Table 6. Median solve ms at the same core count, R×T = ranks × threads per rank. Ratios above 1 favor the threaded configuration.
 
-At four cores, threads inside ranks beat extra ranks for PageRank (1.18–2.01×) and Triangles (1.10–1.55×): fewer ranks means smaller all-to-all gathers and fewer remote row requests. Components stayed near parity (0.81–1.02×) because its time is the per-round label exchange, which threading does not shorten.
+At four cores, threads beat extra ranks for PageRank (1.18–2.01×) and Triangles (1.10–1.55×): smaller gathers and fewer remote row requests. Components stays near parity (0.81–1.02×) because its time is the per-round label exchange.
 
 ### b. The R×T sweep against stock GAP at equal workers
 
@@ -165,7 +165,18 @@ At four cores, threads inside ranks beat extra ranks for PageRank (1.18–2.01×
 
 Table 7. Stock GAP median at R×T threads ÷ median solve time at R×T. Bold: 4×2, all eight cores, against GAP at 8 threads. Solve medians are in the [hybrid](results/gap_v1_hybrid/summary.csv) and [R×1](results/gap_v1_mpi_phases/summary.csv) summaries.
 
-The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 of 48, all at 1×2 (PageRank Kron 14 1.09×, PageRank Urand 14 1.02×, Triangles Urand 14 1.04×, PageRank Kron 16 1.09×, Triangles Urand 16 1.03×). At 4×2 against GAP's 8 threads they reached only 0.05–0.37×. GAP is a tuned shared-memory kernel with no messages; our ranks exchange data every round over TCP between containers on the same PC.
+| Kernel | Graph | GAP 8T ms | Ours 4×2 solve ms | Ours 4×2 total ms | GAP ÷ solve | GAP ÷ total |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| PageRank | Kron 16 | 3.32 | 8.99 | 12.19 | 0.37× | 0.272× |
+| PageRank | Urand 16 | 2.55 | 8.61 | 12.34 | 0.30× | 0.207× |
+| Components | Kron 16 | 2.34 | 27.52 | 289.66 | 0.09× | 0.008× |
+| Components | Urand 16 | 2.04 | 42.10 | 367.05 | 0.05× | 0.006× |
+| Triangles | Kron 16 | 61.28 | 341.39 | 504.95 | 0.18× | 0.121× |
+| Triangles | Urand 16 | 19.05 | 88.42 | 289.94 | 0.22× | 0.066× |
+
+Table 8. Scale-16 medians: stock GAP at 8 threads against our 4×2 hybrid. GAP times the kernel only, so ÷ solve is like-for-like; ÷ total adds our conversion and distribution. Below 1× means GAP is faster. Scale 14: [summary](results/gap_v1_hybrid/summary.csv).
+
+One-thread points beat stock GAP in 5 of 36 cases, hybrids in 5 of 48, all at 1×2 (PageRank Kron 14 1.09×, PageRank Urand 14 1.02×, Triangles Urand 14 1.04×, PageRank Kron 16 1.09×, Triangles Urand 16 1.03×). At 4×2 against GAP's 8 threads they reach only 0.05–0.37×: GAP sends no messages.
 
 ## Results (continued) and conclusion
 
@@ -179,7 +190,7 @@ The one-thread points beat stock GAP in 5 of 36 cases. The hybrids beat it in 5 
 | Components | 50%–66% | 6%–10% | 38%–40% | 6%–8% | 3%–4% | 3%–4% |
 | Triangles | 72%–91% | 14%–24% | 40%–107% | 21%–33% | 15%–21% | 19%–24% |
 
-Table 8. Efficiency range across the four graphs.
+Table 9. Efficiency range across the four graphs.
 
 **e. Patched GAP against stock GAP.**
 
@@ -190,7 +201,7 @@ Table 8. Efficiency range across the four graphs.
 | Components | archived | 1.011 | 0.92× (Urand 14 4T) | 8 of 16 | 0 of 16 |
 | Triangles | archived | 1.033 | 0.97× (Kron 14 4T) | 14 of 16 | 0 of 16 |
 
-Table 9. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
+Table 10. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
 
 **f. Scale-18 check.** We generated Kron and Urand at scale 18 with the same pipeline (Kron 173,984 active vertices and 7.61M arcs; Urand 262,144 and 8.39M), re-ran stock GAP in the same session, and used the same 2 × 8-trial protocol. PageRank's gap to GAP narrows with size, and 2×2 now beats GAP at 4 threads on Kron 18 (1.17×). The Components and Triangles ratios against GAP are essentially unchanged, so their overhead (label exchange, remote row fetches) scales with the graph, not just on small inputs. Components setup is 88%–91% of its total time.
 
@@ -203,7 +214,7 @@ Table 9. Speedup over stock GAP, 4 graphs × 1/2/4/8 threads.
 | Triangles | Kron | 1.55× | 1.45× | 0.18× | 0.16× |
 | Triangles | Urand | 1.53× | 1.36× | 0.22× | 0.24× |
 
-Table 10. Solve-time ratios at scale 16 (s16) and 18 (s18); above 1 favors the first term. [Scale-18 summary](results/gap_v1_scale18/summary.csv)
+Table 11. Solve-time ratios at scale 16 (s16) and 18 (s18); above 1 favors the first term. [Scale-18 summary](results/gap_v1_scale18/summary.csv)
 
 ### 8. Limitations and conclusion
 

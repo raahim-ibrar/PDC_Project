@@ -73,8 +73,8 @@ def r1(graph, kernel, ranks):
     return float(phase[graph, kernel, str(ranks)]["solve_median_ms"])
 
 
-def hyb(graph, kernel, ranks, threads):
-    return float(hybrid[graph, kernel, str(ranks), str(threads)]["solve_median_ms"])
+def hyb(graph, kernel, ranks, threads, field="solve_median_ms"):
+    return float(hybrid[graph, kernel, str(ranks), str(threads)][field])
 
 
 def solve(graph, kernel, ranks, threads):
@@ -325,9 +325,15 @@ check("Table 7 sweep vs GAP",
 hybrid_wins = sum(stock(g, k, r * t) > hyb(g, k, r, t)
                   for g in GRAPHS.values() for k in KERNELS.values() for r, t in HYBRID_CONFIGS)
 r1_wins = sum(stock(g, k, r) > r1(g, k, r) for g in GRAPHS.values() for k in KERNELS.values() for r in (1, 2, 4))
-mentions(f"The one-thread points beat stock GAP in {r1_wins} of 36 cases")
-mentions(f"The hybrids beat it in {hybrid_wins} of 48")
+mentions(f"One-thread points beat stock GAP in {r1_wins} of 36 cases, hybrids in {hybrid_wins} of 48")
 mentions(span([stock(g, k, 8) / hyb(g, k, 4, 2) for g in GRAPHS.values() for k in KERNELS.values()]))
+
+# --- Table 8: stock GAP at 8 threads against our 4 x 2 hybrid, scale 16, in milliseconds.
+check("Table 8 hybrid vs GAP",
+      report_table("| Kernel | Graph | GAP 8T ms | Ours 4×2 solve ms | Ours 4×2 total ms | GAP ÷ solve | GAP ÷ total |"),
+      [[name, label, f"{stock(g, k, 8):.2f}", f"{hyb(g, k, 4, 2):.2f}", f"{hyb(g, k, 4, 2, 'total_median_ms'):.2f}",
+        ratio(stock(g, k, 8) / hyb(g, k, 4, 2)), f"{stock(g, k, 8) / hyb(g, k, 4, 2, 'total_median_ms'):.3f}×"]
+       for name, k in KERNELS.items() for label, g in GRAPHS.items() if label.endswith("16")])
 same_ranks = sum(r1(g, k, r) > hyb(g, k, r, t)
                  for g in GRAPHS.values() for k in KERNELS.values() for r, t in HYBRID_CONFIGS)
 mentions(f"in {same_ranks} of 48 configurations")
@@ -337,7 +343,7 @@ fewer = {k: sum(hyb(g, k, 2, 4) < hyb(g, k, 4, 2) for g in GRAPHS.values()) for 
 mentions(f"for PageRank on {fewer['pr']} of 4 graphs and Triangles on {fewer['tc']} of 4, "
          f"but for Components on {fewer['cc']} of 4")
 
-# --- Table 8: parallel efficiency, S = stock GAP 1T / time, P = total workers.
+# --- Table 9: parallel efficiency, S = stock GAP 1T / time, P = total workers.
 efficiency = []
 for name, k in KERNELS.items():
     one = {g: stock(g, k, 1) for g in GRAPHS.values()}
@@ -346,9 +352,9 @@ for name, k in KERNELS.items():
     cells += [pct_span([one[g] / (r * t * hyb(g, k, r, t)) for g in GRAPHS.values()])
               for r, t in HYBRID_CONFIGS]
     efficiency.append([name, *cells])
-check("Table 8 efficiency", report_table("| Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |"), efficiency)
+check("Table 9 efficiency", report_table("| Kernel | GAP 8T | 4×1 | 1×2 | 2×2 | 4×2 | 2×4 |"), efficiency)
 
-# --- Table 9: patched GAP against stock GAP.
+# --- Table 10: patched GAP against stock GAP.
 labels = {g: label for label, g in GRAPHS.items()}
 patch_expected = []
 for label, kernel, session, speedups in (
@@ -365,10 +371,10 @@ for label, kernel, session, speedups in (
                            f"{ratio(speedups[worst])} ({labels[worst[0]]} {worst[1]}T)",
                            f"{sum(x > 1 for x in speedups.values())} of 16",
                            f"{sum(x < 0.90 for x in speedups.values())} of 16"])
-check("Table 9 patched GAP", report_table("| Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |"),
+check("Table 10 patched GAP", report_table("| Patch | Stock run | Geomean | Worst | Faster | Below 0.90× |"),
       patch_expected)
 
-# --- Table 10: scale-18 check, solve-time ratios beside scale 16.
+# --- Table 11: scale-18 check, solve-time ratios beside scale 16.
 big_rows, big = load("gap_v1_scale18/summary.csv", "graph", "kernel", "ranks", "threads")
 _, big_inputs = load("gap_v1_scale18/inputs.csv", "graph")
 big_checks, _ = load("gap_v1_scale18/verification.csv", "graph", "kernel", "mode")
@@ -402,7 +408,7 @@ for name, k in KERNELS.items():
                                  ratio(big_solve(g18, k, 4, 1) / big_solve(g18, k, 2, 2)),
                                  ratio(stock(g16, k, 8) / hyb(g16, k, 4, 2)),
                                  ratio(big_gap(g18, k, 8) / big_solve(g18, k, 4, 2))])
-check("Table 10 scale 18",
+check("Table 11 scale 18",
       report_table("| Kernel | Graph | 4×1 ÷ 2×2, s16 | 4×1 ÷ 2×2, s18 | GAP 8T ÷ 4×2, s16 | GAP 8T ÷ 4×2, s18 |"),
       scale18_expected)
 for g in ("gap_kron_262144", "gap_urand_262144"):
@@ -425,8 +431,8 @@ mentions(f"{solves // 4} verified solves per graph ({solves} in total)")
 if failures:
     print("FAILED", *failures, sep="\n")
     sys.exit(1)
-print("PASS: Tables 1-10 of REPORT.md match the CSVs "
-      "(inputs, PageRank v1/v2, stock GAP profile, cost model and MPI profile, equal cores, R×T sweep, efficiency, patch summary, scale 18).")
+print("PASS: Tables 1-11 of REPORT.md match the CSVs "
+      "(inputs, PageRank v1/v2, stock GAP profile, cost model and MPI profile, equal cores, R×T sweep, hybrid against GAP, efficiency, patch summary, scale 18).")
 print(f"PASS: {len(trials)} hybrid trials reproduce the hybrid summary; "
       f"{len(raw)} R×1 trials reproduce the phase summary, comparison, best and sanity CSVs; "
       f"{len(big_trials)} scale-18 trials reproduce the scale-18 summary.")
